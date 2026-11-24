@@ -16,6 +16,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   comes out with the line of the node; those of the copies of the `Block`
   of a parallel exploration are not given it
 
+- a child starts from the bound that the RelaxationSolver that branched
+  gives of it, if it is a `BranchBounder` of SMS++ and the bound is better
+  than that of the parent, and in the serial exploration the children are
+  taken best bound first and, unless the tree is retained, those that cannot
+  improve the incumbent are pruned before their evaluation, whose number
+  the log gives
+
 - the parameter `dblPlungeQuot`, by which a dive of `BestFSDive` goes on to
   a child only if its bound is within that share of the gap from the best
   bound of the open nodes to the incumbent, as the plunging of SCIP, the
