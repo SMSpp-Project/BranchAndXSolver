@@ -16,6 +16,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   comes out with the line of the node; those of the copies of the `Block`
   of a parallel exploration are not given it
 
+- the parameter `dblPlungeQuot`, by which a dive of `BestFSDive` goes on to
+  a child only if its bound is within that share of the gap from the best
+  bound of the open nodes to the incumbent, as the plunging of SCIP, the
+  default going down to a leaf as before; it is also the `plunge_gap` of
+  the plunging of the schemes
+
 - with `intLogVerb` >= 1, which `BranchAndXSolver` now stores, the log of
   `compute()` ends with what the exploration has done
   (`BranchAndXSolver::ExploreStats`): one line for the serial one, or one

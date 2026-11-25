@@ -82,6 +82,10 @@ The cases are:
   schemes `sequential`, `shared` and `affinity`, the queues under a lock
   included (`intBnXLocalityLockedScan`), with the ties of the open nodes
   by the depth or by the push alone, which has to give the optimum;
+- the dives of `BestFSDive` cut by `dblPlungeQuot` (0, 0.25, 1 and the
+  default, down to a leaf), by the own exploration and by the scheme
+  `sequential`, in both senses and under both bounding protocols, which
+  have to give the optimum;
 - the rounding heuristic, whose incumbent is the solution written back;
 - an empty box and a box with no integer point (whose relaxation is not
   empty), both infeasible, with both bounds at the infinity of the sense;

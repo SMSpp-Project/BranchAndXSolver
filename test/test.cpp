@@ -1600,6 +1600,39 @@ void test_scheme_locality( void )
  }
 
 /*--------------------------------------------------------------------------*/
+/// the dives of BestFSDive cut by dblPlungeQuot, by both explorers, under
+/// both bounding protocols, in both senses: the optimum is the same
+/// whatever the quotient, from 0, by which a dive goes on only to a child of
+/// the best bound, to the default, by which it goes down to a leaf
+
+void test_plunge( void )
+{
+ std::cout << "the dives of BestFSDive cut by dblPlungeQuot" << std::endl;
+ for( int t : { int( BranchAndXSolver::OwnExplorer ) ,
+                int( BranchAndXSolver::SchemeExplorer ) } )
+  for( unsigned seed : { 7u , 11u } )
+   for( bool max : { false , true } )
+    for( int p = 0 ; p < 2 ; ++p )
+     for( double q : { 0.0 , 0.25 , 1.0 , INF } ) {
+      auto inst = make( seed , max );
+      auto bnx = new_bnx( "InnerBSCfg-rounding.txt" );
+      set_int( bnx , "intTreeExplorer" , t );
+      if( t == BranchAndXSolver::SchemeExplorer )
+       set_str( bnx , "strBnXScheme" , "sequential" );
+      set_int( bnx , "intSolveMethod" , BranchAndXSolver::BestFSDive );
+      set_int( bnx , "intBoundingProtocol" , p );
+      bnx->set_par( bnx->dbl_par_str2idx( "dblPlungeQuot" ) , q );
+      inst.block->register_Solver( bnx );
+      solve_and_check( bnx , inst , std::string( t ? "scheme" : "own" ) +
+                       ", seed " + std::to_string( seed ) +
+                       ( max ? ", max, " : ", min, " ) +
+                       ( p ? "lazy" : "eager" ) + ", quotient " +
+                       std::to_string( q ) );
+      destroy( inst );
+      }
+ }
+
+/*--------------------------------------------------------------------------*/
 /// the best-estimate search with the estimates of the children given by
 /// the relaxation [see BranchEstimator], right or misleading (swapped, and
 /// at times none), by both explorers, under both bounding protocols, in
@@ -2986,6 +3019,9 @@ void test_parameters( void )
  const int d = BranchAndXSolver::dblBnXLocalityGap;
  check( bnx->dbl_par_str2idx( bnx->dbl_par_idx2str( d ) ) == d ,
         "double parameter name round trip" );
+ const int pq = BranchAndXSolver::dblPlungeQuot;
+ check( bnx->dbl_par_str2idx( bnx->dbl_par_idx2str( pq ) ) == pq ,
+        "dblPlungeQuot name round trip" );
  check( bnx->get_num_dbl_par() == BranchAndXSolver::dblLastBXSPar ,
         "number of double parameters" );
  const int vi = BranchAndXSolver::vintBnXRace;
@@ -3013,6 +3049,7 @@ void test_parameters( void )
         "defaults of the locality of the schemes" );
  check( get_int( bnx , "intBnXIncremental" ) == 0 ,
         "default intBnXIncremental" );
+ check( get_dbl( bnx , "dblPlungeQuot" ) == INF , "default dblPlungeQuot" );
 
  // a ComputeConfig sets them by name, the double ones included
  ComputeConfig cc;
@@ -3090,6 +3127,14 @@ void test_parameters( void )
   negative = true;
   }
  check( negative , "dblBnXLocalityGap = -1 accepted" );
+ negative = false;
+ try {
+  bnx->set_par( pq , -0.5 );
+  }
+ catch( std::invalid_argument & ) {
+  negative = true;
+  }
+ check( negative , "dblPlungeQuot = -0.5 accepted" );
 
  // a missing BlockSolverConfig file is refused
  bool thrown = false;
@@ -3722,6 +3767,7 @@ int main( void )
   test_strategies ,
   test_tree_explorer ,
   test_scheme_locality ,
+  test_plunge ,
   test_maximization ,
   test_best_estimate ,
   test_usable_partial_results ,

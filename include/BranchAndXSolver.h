@@ -417,6 +417,7 @@ class BranchAndXSolver : public Solver {
 
  enum dbl_par_type_BXS {
   dblBnXLocalityGap = dblLastAlgPar ,    ///< the window of the locality
+  dblPlungeQuot ,                        ///< how far the dives go
   dblLastBXSPar                     ///< first allowed new double parameter
   };
 
@@ -851,6 +852,20 @@ class BranchAndXSolver : public Solver {
   *   (reversed for minimization); 0, and
   *   any value while there is no incumbent, leaves only the nodes of the
   *   best bound, whose ties go by the Changes. A negative value throws
+  *   std::invalid_argument.
+  *
+  * - dblPlungeQuot [+INF]: \f$ \gamma \geq 0 \f$, how far a dive of
+  *   BestFSDive goes, as the plunging of SCIP: the dive goes on to the
+  *   child it would follow, of bound \f$ D \f$, only if \f$ D \leq
+  *   \underline{D} + \gamma ( \bar{z} - \underline{D} ) \f$ (\f$ D
+  *   \geq \overline{D} - \gamma ( \overline{D} - \bar{z} ) \f$ when
+  *   maximizing), for the incumbent \f$ \bar{z} \f$ and the best bound
+  *   \f$ \underline{D} \f$ of the open nodes, the children included, and
+  *   otherwise the children go to the queue and the next node is the one of
+  *   best bound; while there is no incumbent the dive always goes on, and
+  *   so it does with the default, down to a leaf. It is also the plunge_gap
+  *   of the plunging of the schemes [see intTreeExplorer], which follows
+  *   the child of best bound. A negative value throws
   *   std::invalid_argument. */
 
  void set_par( idx_type par , double value ) override {
@@ -879,6 +894,12 @@ class BranchAndXSolver : public Solver {
      throw( std::invalid_argument( "BranchAndXSolver::set_par: "
             "invalid dblBnXLocalityGap" ) );
     bnxLocalityGap = value;
+    break;
+   case( dblPlungeQuot ):
+    if( ! ( value >= 0 ) )
+     throw( std::invalid_argument( "BranchAndXSolver::set_par: "
+            "dblPlungeQuot must be nonnegative" ) );
+    plungeQuot = value;
     break;
    default:
     Solver::set_par( par , value );
@@ -1356,6 +1377,8 @@ class BranchAndXSolver : public Solver {
  [[nodiscard]] double get_dflt_dbl_par( idx_type par ) const override {
   if( par == dblBnXLocalityGap )
    return( 0.25 );
+  if( par == dblPlungeQuot )
+   return( Inf< double >() );
   return( Solver::get_dflt_dbl_par( par ) );
   }
 
@@ -1440,6 +1463,7 @@ class BranchAndXSolver : public Solver {
    case( dblUpCutOff ): return( upCutOff );
    case( dblLwCutOff ): return( lwCutOff );
    case( dblBnXLocalityGap ): return( bnxLocalityGap );
+   case( dblPlungeQuot ): return( plungeQuot );
    }
   return( Solver::get_dbl_par( par ) );
   }
@@ -1500,6 +1524,8 @@ class BranchAndXSolver : public Solver {
   const override {
   if( name == "dblBnXLocalityGap" )
    return( dblBnXLocalityGap );
+  if( name == "dblPlungeQuot" )
+   return( dblPlungeQuot );
   return( Solver::dbl_par_str2idx( name ) );
   }
 
@@ -1558,6 +1584,10 @@ class BranchAndXSolver : public Solver {
   const override {
   if( idx == dblBnXLocalityGap ) {
    static const std::string par = "dblBnXLocalityGap";
+   return( par );
+   }
+  if( idx == dblPlungeQuot ) {
+   static const std::string par = "dblPlungeQuot";
    return( par );
    }
   return( Solver::dbl_par_idx2str( idx ) );
@@ -2353,6 +2383,8 @@ class BranchAndXSolver : public Solver {
  double bnxLocalityGap = 0.25;  ///< see dblBnXLocalityGap
 
  std::vector< int > bnxRace;  ///< see vintBnXRace
+
+ double plungeQuot = Inf< double >(); ///< see dblPlungeQuot
 
  BlockSolverConfig * configurationRS;  ///< the inner BlockSolverConfig
 
