@@ -1980,23 +1980,29 @@ class ExploringNode : public Node {
   toDescend.swap( buffer );
   toDescend.clear();
   std::size_t up = 0;
-  while( sourceNode->level != destNode->level ) {
-   if( sourceNode->level > destNode->level ) {
+  // a single solver, the most frequent case, is called with no walk of the
+  // list for each step
+  ChangeSolver * const only = ( solvers->size() == 1 ) ? solvers->front()
+                                                       : nullptr;
+  const auto climb = [ & ]( ExploringNode * node ) {
+   if( only )
+    only->apply( node->toFather , false );
+   else
     for( const auto s : *solvers )
-     s->apply( sourceNode->toFather , false );
-    sourceNode = sourceNode->parent;
-    ++up;
-    }
+     s->apply( node->toFather , false );
+   ++up;
+   return( node->parent );
+   };
+  while( sourceNode->level != destNode->level ) {
+   if( sourceNode->level > destNode->level )
+    sourceNode = climb( sourceNode );
    else {
     toDescend.push_back( destNode );
     destNode = destNode->parent;
     }
    }
   while( sourceNode != destNode ) {
-   for( const auto s : *solvers )
-    s->apply( sourceNode->toFather , false );
-   sourceNode = sourceNode->parent;
-   ++up;
+   sourceNode = climb( sourceNode );
    toDescend.push_back( destNode );
    destNode = destNode->parent;
    }
@@ -2006,6 +2012,13 @@ class ExploringNode : public Node {
   // lazily is created without the solvers ever descending into it]
   for( auto it = toDescend.rbegin() ; it != toDescend.rend() ; ++it ) {
    auto node = *it;
+   if( only ) {
+    if( node->toFather )
+     only->apply( node->f_change , false );
+    else
+     node->set_toFather( only->apply( node->f_change , true ) );
+    continue;
+    }
    bool modified = false;
    for( const auto s : *solvers ) {
     if( ( ! modified ) && ( ! node->toFather ) )
