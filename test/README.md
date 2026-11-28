@@ -69,6 +69,9 @@ The cases are:
   bounding protocols, in both senses and with a retained tree: usable
   results must let the exploration reach the optimum, and an unchanged
   repeat solve must reuse the completed result;
+- the same strategies and protocols, in both senses, with the tree explored
+  by the branch-and-bound of PBeFS (`intTreeExplorer`), and a node
+  budget stopping it;
 - the rounding heuristic, whose incumbent is the solution written back;
 - an empty box and a box with no integer point (whose relaxation is not
   empty), both infeasible, with both bounds at the infinity of the sense;

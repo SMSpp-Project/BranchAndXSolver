@@ -835,6 +835,12 @@ void set_int( Solver * s , const std::string & name , int value )
  s->set_par( s->int_par_str2idx( name ) , value );
  }
 
+void set_str( Solver * s , const std::string & name ,
+              const std::string & value )
+{
+ s->set_par( s->str_par_str2idx( name ) , value );
+ }
+
 int get_int( Solver * s , const std::string & name )
 {
  return( s->get_int_par( s->int_par_str2idx( name ) ) );
@@ -1035,45 +1041,181 @@ void test_maximization( void )
  }
 
 /*--------------------------------------------------------------------------*/
+/// the branch-and-bound of PBeFS [see intTreeExplorer]: every
+/// strategy under both bounding protocols, in both senses, by every scheme
+/// that strPBeFSScheme names, a node budget stopping it, and the
+/// infeasible boxes, while an unknown scheme is refused; one worker only,
+/// since the Box Solver write their bounds in the Block that the workers
+/// share (the tests with several workers are the batteries of the
+/// BinaryKnapsackBlock)
+
+void test_tree_explorer( void )
+{
+ std::cout << "the branch-and-bound of PBeFS" << std::endl;
+ const char * method[] = { "DFS" , "BFS" , "BestFS" , "BestFSDive" ,
+                          "BestEstimate" };
+ const auto label = []( const std::string & t ) {
+  return( "PBeFS " + t + ", " );
+  };
+ const auto pbefs = []( Solver * bnx , const std::string & t ) {
+  set_int( bnx , "intTreeExplorer" , BranchAndXSolver::PBeFS );
+  set_str( bnx , "strPBeFSScheme" , t );
+  };
+ const std::string explorers[] = { "sequential" , "shared" , "distributed" ,
+                                   "deterministic" , "selfsplit" ,
+                                   "stealing" , "multiqueue" ,
+                                   "depthbounded" , "budget" ,
+                                   "stackstealing" , "ordered" };
+
+ bool refused = false;
+ auto none = new_bnx();
+ try {
+  set_str( none , "strPBeFSScheme" , "nonesuch" );
+  }
+ catch( const std::invalid_argument & ) {
+  refused = true;
+  }
+ delete none;
+ check( refused , "PBeFS: an unknown scheme is refused" );
+
+ for( const auto & t : explorers )
+  for( bool max : { false , true } )
+   for( int m = 0 ; m < 5 ; ++m )
+    for( int p = 0 ; p < 2 ; ++p ) {
+     auto inst = make( max ? 11 : 7 , max );
+     auto bnx = new_bnx();
+     pbefs( bnx , t );
+     set_int( bnx , "intSolveMethod" , m );
+     set_int( bnx , "intBoundingProtocol" , p );
+     inst.block->register_Solver( bnx );
+     solve_and_check( bnx , inst , label( t ) +
+                      ( max ? "max, " : "min, " ) + method[ m ] +
+                      ( p ? ", lazy" : ", eager" ) );
+     destroy( inst );
+     }
+
+ for( const auto & t : explorers )
+  for( bool max : { false , true } ) {
+   const std::string tag = max ? ", max" : ", min";
+   auto inst = make( 7 , max );
+   auto bnx = new_bnx();
+   pbefs( bnx , t );
+   set_int( bnx , "intMaxNodes" , 2 );
+   inst.block->register_Solver( bnx );
+   solve_and_check_stop( bnx , inst , Solver::kStopIter ,
+                         label( t ) + "two nodes" + tag );
+   set_int( bnx , "intMaxNodes" , 0 );
+   solve_and_check( bnx , inst , label( t ) + "no node limit" + tag );
+   destroy( inst );
+   }
+
+ // the spawn depth and the budget of the skeletons, deeper and smaller
+ // than those of PBeFS
+ for( const std::string t : { "depthbounded" , "budget" , "ordered" } )
+  for( bool max : { false , true } ) {
+   auto inst = make( max ? 11 : 7 , max );
+   auto bnx = new_bnx();
+   pbefs( bnx , t );
+   set_int( bnx , "intPBeFSSpawnDepth" , 5 );
+   set_int( bnx , "intPBeFSBudget" , 3 );
+   inst.block->register_Solver( bnx );
+   solve_and_check( bnx , inst , label( t ) + "spawn depth 5, budget 3" +
+                    ( max ? ", max" : ", min" ) );
+   destroy( inst );
+   }
+
+ // the SelfSplit with the incumbent shared by the workers
+ for( bool max : { false , true } ) {
+  auto inst = make( max ? 11 : 7 , max );
+  auto bnx = new_bnx();
+  pbefs( bnx , "selfsplit" );
+  set_int( bnx , "intPBeFSSplitShared" , 1 );
+  inst.block->register_Solver( bnx );
+  solve_and_check( bnx , inst , label( "selfsplit" ) + "shared incumbent" +
+                   ( max ? ", max" : ", min" ) );
+  destroy( inst );
+  }
+
+ // an empty box, and a box with no integer point whose relaxation is not
+ // empty, as in test_infeasible(): an infeasible node is no infeasible root
+ for( const auto & t : explorers )
+  for( int kind = 0 ; kind < 2 ; ++kind )
+   for( bool max : { false , true } ) {
+    Instance inst;
+    inst.data = random_data( 7 , max );
+    inst.max = max;
+    if( kind == 0 )
+     inst.data[ 2 ].l = 1 , inst.data[ 2 ].u = 0;
+    else
+     inst.data[ 2 ].l = 0.2 , inst.data[ 2 ].u = 0.8;
+    build( inst );
+    auto bnx = new_bnx();
+    pbefs( bnx , t );
+    inst.block->register_Solver( bnx );
+    const std::string name = label( t ) +
+                             ( kind ? "no integer point" : "empty box" ) +
+                             ( max ? ", max" : ", min" );
+    const int status = bnx->compute();
+    std::cout << std::left << std::setw( 40 ) << name << std::right
+              << " status " << status << std::endl;
+    check( status == Solver::kInfeasible , name + ": status " +
+           std::to_string( status ) + ", not kInfeasible" );
+    destroy( inst );
+    }
+ }
+
+/*--------------------------------------------------------------------------*/
 /// the best-estimate search with the estimates of the children given by
 /// the relaxation [see BranchEstimator], right or misleading (swapped, and
-/// at times none), under both bounding protocols, in both senses: the
-/// estimates are asked for, the optimum is the same, and the order of the
-/// branchings depends on the estimates in at least one case
+/// at times none), by both explorers, under both bounding protocols, in
+/// both senses: the estimates are asked for, the optimum is the same, and
+/// the order of the branchings depends on the estimates in at least one
+/// case of each explorer
 
 void test_best_estimate( void )
 {
  std::cout << "best-estimate with the estimates of the relaxation"
            << std::endl;
- std::map< std::tuple< bool , bool , int > , std::vector< double > > order;
+ std::map< std::tuple< bool , int , bool , int > ,
+           std::vector< double > > order;
  for( const char * cfg : { "InnerBSCfg-estimate.txt" ,
                            "InnerBSCfg-wrong-estimate.txt" } )
-  for( bool max : { false , true } )
-   for( int p = 0 ; p < 2 ; ++p ) {
-    auto inst = make( max ? 11 : 7 , max );
-    auto bnx = new_bnx( cfg );
-    set_int( bnx , "intSolveMethod" , BranchAndXSolver::BestEstimate );
-    set_int( bnx , "intBoundingProtocol" , p );
-    inst.block->register_Solver( bnx );
-    const int before = BoxEstimate::n_estimates;
-    const bool wrong = std::string( cfg ).find( "wrong" ) !=
-                       std::string::npos;
-    const std::string name = std::string( wrong ? "wrong" : "right" ) +
-                             " estimates, " + ( max ? "max, " : "min, " ) +
-                             ( p ? "lazy" : "eager" );
-    BoxRelaxation::trace.clear();
-    solve_and_check( bnx , inst , name );
-    check( BoxEstimate::n_estimates > before ,
-           name + ": no estimate asked for" );
-    order[ { wrong , max , p } ] = BoxRelaxation::trace;
-    destroy( inst );
-    }
+  for( int t : { int( BranchAndXSolver::OwnExplorer ) ,
+                 int( BranchAndXSolver::PBeFS ) } )
+   for( bool max : { false , true } )
+    for( int p = 0 ; p < 2 ; ++p ) {
+     auto inst = make( max ? 11 : 7 , max );
+     auto bnx = new_bnx( cfg );
+     set_int( bnx , "intTreeExplorer" , t );
+     set_int( bnx , "intSolveMethod" , BranchAndXSolver::BestEstimate );
+     set_int( bnx , "intBoundingProtocol" , p );
+     inst.block->register_Solver( bnx );
+     const int before = BoxEstimate::n_estimates;
+     const bool wrong = std::string( cfg ).find( "wrong" ) !=
+                        std::string::npos;
+     const std::string name = std::string( wrong ? "wrong" : "right" ) +
+                              " estimates, " +
+                              ( t ? "PBeFS, " : "own, " ) +
+                              ( max ? "max, " : "min, " ) +
+                              ( p ? "lazy" : "eager" );
+     BoxRelaxation::trace.clear();
+     solve_and_check( bnx , inst , name );
+     check( BoxEstimate::n_estimates > before ,
+            name + ": no estimate asked for" );
+     order[ { wrong , t , max , p } ] = BoxRelaxation::trace;
+     destroy( inst );
+     }
 
- bool differ = false;
- for( bool max : { false , true } )
-  for( int p = 0 ; p < 2 ; ++p )
-   differ |= order[ { false , max , p } ] != order[ { true , max , p } ];
- check( differ , "the order does not depend on the estimates" );
+ for( int t : { int( BranchAndXSolver::OwnExplorer ) ,
+                int( BranchAndXSolver::PBeFS ) } ) {
+  bool differ = false;
+  for( bool max : { false , true } )
+   for( int p = 0 ; p < 2 ; ++p )
+    differ |= order[ { false , t , max , p } ] !=
+              order[ { true , t , max , p } ];
+  check( differ , std::string( t ? "PBeFS" : "own" ) +
+         ": the order does not depend on the estimates" );
+  }
  }
 
 /*--------------------------------------------------------------------------*/
@@ -1168,6 +1310,96 @@ void test_infeasible( void )
    // infeasibility is proven, so both bounds are the "optimum"
    check( ( bnx->get_lb() == worst ) && ( bnx->get_ub() == worst ) ,
           name + ": the bounds are not both the infinity of the sense" );
+   destroy( inst );
+   }
+ }
+
+/*--------------------------------------------------------------------------*/
+/// the race of PBeFS [see vintPBeFSRace] before a scheme, by every
+/// strategy as the racer and with a race short enough to leave the scheme
+/// nodes to explore, in both senses; one worker only, hence one racer [see
+/// test_tree_explorer()]
+
+void test_race( void )
+{
+ std::cout << "the race of PBeFS" << std::endl;
+ const char * method[] = { "DFS" , "BFS" , "BestFS" , "BestFSDive" ,
+                          "BestEstimate" };
+ for( const std::string t : { "sequential" , "shared" , "selfsplit" } )
+  for( bool max : { false , true } )
+   for( int m = 0 ; m < 5 ; ++m ) {
+    auto inst = make( max ? 11 : 7 , max );
+    auto bnx = new_bnx();
+    set_int( bnx , "intTreeExplorer" , BranchAndXSolver::PBeFS );
+    set_str( bnx , "strPBeFSScheme" , t );
+    bnx->set_par( BranchAndXSolver::vintPBeFSRace ,
+                  std::vector< int >{ m , BranchAndXSolver::BestFS } );
+    set_int( bnx , "intPBeFSRaceNodes" , 3 );
+    inst.block->register_Solver( bnx );
+    solve_and_check( bnx , inst , "race " + t + ", " + method[ m ] +
+                     ( max ? ", max" : ", min" ) );
+    destroy( inst );
+    }
+ }
+
+/*--------------------------------------------------------------------------*/
+/// a cutoff (dblUpCutOff when minimizing, dblLwCutOff when maximizing) is the
+/// incumbent that the exploration starts from: one worse than the optimum
+/// leaves it found, with no more nodes than without it, one better than the
+/// optimum ends in kCutOff with no solution and the cutoff as the bound, and
+/// back to no cutoff the same Solver finds the optimum again; by the own
+/// exploration and by that of PBeFS
+
+void test_cutoff( void )
+{
+ std::cout << "cutoff" << std::endl;
+ for( bool pb : { false , true } )
+  for( bool max : { false , true } ) {
+   const std::string name = std::string( pb ? "PBeFS" : "own" ) +
+                            ( max ? ", max" : ", min" );
+   const std::string par = max ? "dblLwCutOff" : "dblUpCutOff";
+   const double none = max ? - INF : INF;
+   auto inst = make( max ? 11 : 7 , max );
+   const double opt = closed_form( inst.data , inst.max );
+   auto bnx = new_bnx();
+   // the own exploration retains its tree, which a change of the cutoff
+   // has to discard
+   if( pb )
+    set_int( bnx , "intTreeExplorer" , BranchAndXSolver::PBeFS );
+   else
+    set_int( bnx , "intReoptimize" , 1 );
+   inst.block->register_Solver( bnx );
+   auto bx = static_cast< BranchAndXSolver * >( bnx );
+
+   solve_and_check( bnx , inst , name + ", no cutoff" );
+   const auto nodes = bx->get_evaluated_nodes();
+
+   bnx->set_par( bnx->dbl_par_str2idx( par ) , max ? opt - 1 : opt + 1 );
+   solve_and_check( bnx , inst , name + ", cutoff worse than optimum" );
+   check( bx->get_evaluated_nodes() <= nodes ,
+          name + ": more nodes with the cutoff than without" );
+
+   const double cut = max ? opt + 1 : opt - 1;
+   bnx->set_par( bnx->dbl_par_str2idx( par ) , cut );
+   int status = Solver::kError;
+   try {
+    status = bnx->compute();
+    }
+   catch( std::exception & e ) {
+    check( false , name + ": compute() threw " + e.what() );
+    }
+   const double bound = max ? bnx->get_ub() : bnx->get_lb();
+   std::cout << std::left << std::setw( 40 )
+             << name + ", cutoff better than optimum" << std::right
+             << " status " << status << " bound " << bound << std::endl;
+   check( status == Solver::kCutOff , name + ": status " +
+          std::to_string( status ) + ", not kCutOff" );
+   check( bnx->get_var_value() == none , name + ": a solution beyond the "
+          "cutoff" );
+   check( bound == cut , name + ": the bound is not the cutoff" );
+
+   bnx->set_par( bnx->dbl_par_str2idx( par ) , none );
+   solve_and_check( bnx , inst , name + ", cutoff removed" );
    destroy( inst );
    }
  }
@@ -1635,12 +1867,23 @@ void test_parameters( void )
         "string parameter name round trip" );
  check( n_int == BranchAndXSolver::intLastBXSPar ,
         "number of int parameters" );
+ const int vi = BranchAndXSolver::vintPBeFSRace;
+ const int vs = BranchAndXSolver::vstrWorkerBlockSolverConfigurationFile;
+ check( bnx->vint_par_str2idx( bnx->vint_par_idx2str( vi ) ) == vi ,
+        "vector-of-int parameter name round trip" );
+ check( bnx->vstr_par_str2idx( bnx->vstr_par_idx2str( vs ) ) == vs ,
+        "vector-of-string parameter name round trip" );
+ check( ( bnx->get_num_vint_par() == BranchAndXSolver::vintLastBXSPar ) &&
+        ( bnx->get_num_vstr_par() == BranchAndXSolver::vstrLastBXSPar ) ,
+        "number of vector parameters" );
 
  // the defaults
  check( bnx->get_dflt_int_par( BranchAndXSolver::intSolveMethod ) ==
         BranchAndXSolver::BestFS , "default intSolveMethod" );
  check( bnx->get_dflt_int_par( BranchAndXSolver::intMaxNodes ) == INT_MAX ,
         "default intMaxNodes" );
+ check( bnx->get_dflt_int_par( BranchAndXSolver::intTreeExplorer ) ==
+        BranchAndXSolver::OwnExplorer , "default intTreeExplorer" );
 
  // a ComputeConfig sets them by name, the double ones included
  ComputeConfig cc;
@@ -1652,6 +1895,10 @@ void test_parameters( void )
  cc.dbl_pars.push_back( { "dblAbsAcc" , 1e-7 } );
  cc.str_pars.push_back( { "strNameOfBlockSolverConfigurationFile" ,
                           "InnerBSCfg-rounding.txt" } );
+ cc.vint_pars.push_back( { "vintPBeFSRace" , { BranchAndXSolver::DFS ,
+                                              BranchAndXSolver::BestFS } } );
+ cc.vstr_pars.push_back( { "vstrWorkerBlockSolverConfigurationFile" ,
+                           { "" , "InnerBSCfg.txt" } } );
  try {
   bnx->set_ComputeConfig( & cc );
   }
@@ -1668,6 +1915,12 @@ void test_parameters( void )
  check( get_dbl( bnx , "dblAbsAcc" ) == 1e-7 , "dblAbsAcc by name" );
  check( get_str( bnx , "strNameOfBlockSolverConfigurationFile" ) ==
         "InnerBSCfg-rounding.txt" , "the BlockSolverConfig file by name" );
+ check( bnx->get_vint_par( vi ) == std::vector< int >{
+         BranchAndXSolver::DFS , BranchAndXSolver::BestFS } ,
+        "vintPBeFSRace by name" );
+ check( bnx->get_vstr_par( vs ) == std::vector< std::string >{
+         "" , "InnerBSCfg.txt" } ,
+        "vstrWorkerBlockSolverConfigurationFile by name" );
 
  // intMaxNodes <= 0 means no limit
  set_int( bnx , "intMaxNodes" , -3 );
@@ -1699,6 +1952,22 @@ void test_parameters( void )
   thrown = true;
   }
  check( thrown , "a missing BlockSolverConfig file accepted" );
+ thrown = false;
+ try {
+  bnx->set_par( vs , std::vector< std::string >{ "no-such-file.txt" } );
+  }
+ catch( std::invalid_argument & ) {
+  thrown = true;
+  }
+ check( thrown , "a missing BlockSolverConfig file of a worker accepted" );
+ thrown = false;
+ try {
+  bnx->set_par( vi , std::vector< int >{ BranchAndXSolver::DFS , 9 } );
+  }
+ catch( std::invalid_argument & ) {
+  thrown = true;
+  }
+ check( thrown , "a racer with strategy 9 accepted" );
 
  // the factory reset brings every parameter back to its default, the name
  // of the BlockSolverConfig file (empty) included
@@ -1713,6 +1982,8 @@ void test_parameters( void )
  check( get_dbl( bnx , "dblMaxTime" ) == INF , "dblMaxTime after the reset"
         );
  check( bnx->get_str_par( s ).empty() , "the file name after the reset" );
+ check( bnx->get_vint_par( vi ).empty() && bnx->get_vstr_par( vs ).empty() ,
+        "the vector parameters after the reset" );
 
  // a new BlockSolverConfig on an attached Solver replaces the inner Solver;
  // the name is given as a temporary, i.e., to the rvalue version
@@ -1981,10 +2252,13 @@ int main( void )
  const std::vector< void ( * )( void ) > cases = {
   test_closed_form ,
   test_strategies ,
+  test_tree_explorer ,
   test_maximization ,
   test_best_estimate ,
   test_usable_partial_results ,
   test_heuristic ,
+  test_race ,
+  test_cutoff ,
   test_infeasible ,
   test_integral_root ,
   test_tree_log ,

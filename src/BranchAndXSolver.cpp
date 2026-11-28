@@ -46,6 +46,8 @@
 
 #include "Objective.h"
 
+#include "PBeFS/bnb/BranchAndBoundScheme.h"
+
 /*--------------------------------------------------------------------------*/
 /*------------------------- NAMESPACE AND USING ----------------------------*/
 /*--------------------------------------------------------------------------*/
@@ -716,7 +718,8 @@ class PriorityOpenList final : public OpenList {
 
  public:
 
- explicit PriorityOpenList( Cmp cmp ) : c( std::move( cmp ) ) {}
+ explicit PriorityOpenList( Cmp cmp )
+  : by_bound( ! cmp.estimate ) , c( std::move( cmp ) ) {}
 
  [[nodiscard]] bool empty( void ) const override { return( c.empty() ); }
 
@@ -728,7 +731,16 @@ class PriorityOpenList final : public OpenList {
   return( node );
   }
 
+ [[nodiscard]] bool next_bound( double & bound ) const override {
+  if( ( ! by_bound ) || c.empty() )
+   return( false );
+  bound = c.top()->get_bound();
+  return( true );
+  }
+
  private:
+
+ bool by_bound;  ///< ordered by the bounds, not by the estimates
 
  std::priority_queue< ExploringNode * , std::vector< ExploringNode * > , Cmp >
   c;
@@ -791,6 +803,379 @@ class DiveOpenList final : public OpenList {
 }  // anonymous namespace
 
 /*--------------------------------------------------------------------------*/
+/*------------------- THE TREE AS A PROBLEM OF PBeFS -----------------------*/
+/*--------------------------------------------------------------------------*/
+// the tree of the BranchAndXSolver as a BranchAndBound problem of
+// PBeFS [see PBeFSSolve()]: the classes live here, and not in
+// the member function, since the evaluator has a member template
+
+namespace {
+
+namespace PB = PBeFS_di_unipi_it;
+
+/// a node of the tree for the branch-and-bound of PBeFS
+/** The Change that generates the node from its parent, the node of the
+ * parent and the depth; its evaluation (the relaxation bound, whether it is
+ * pruned, i.e., infeasible or fenced, and its branching Changes) is filled
+ * once by the worker that evaluates it, before the node is handed to any
+ * other worker. The Changes are plain data, applied by the Solver of any
+ * worker [see ParallelDFSSolve()]. */
+
+struct BXLink {
+ std::shared_ptr< Change > change;              ///< from the parent
+ std::shared_ptr< BXLink > parent;              ///< nullptr at the root
+ int depth = 0;                                 ///< the depth
+ double bound = 0;                              ///< in the sense of the Block
+ /// the estimate of the best value under it, in the sense of the Block,
+ /// NaN if none [see BranchEstimator]
+ double estimate = std::numeric_limits< double >::quiet_NaN();
+ bool evaluated = false;                        ///< evaluated already
+ bool pruned = false;                           ///< infeasible or fenced
+ std::vector< std::shared_ptr< Change > > branches;  ///< to the children
+ std::vector< double > estimates;               ///< of the children, if any
+ /// the value of the feasible solution its evaluation has found, in the
+ /// sense of the Block, NaN if none, and the solution
+ double found = std::numeric_limits< double >::quiet_NaN();
+ std::unique_ptr< Solution > solution;          ///< that solution
+ };
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -*/
+/// a node of the tree as PBeFS handles it: a BXLink whose copy is a node of
+/// its own, with the Change, the parent and the solution of the original,
+/// so that evaluating and branching a copy (as the dive of the SelfSplit
+/// does) leaves the original as it was; moves keep the BXLink
+
+struct BXNode {
+
+ std::shared_ptr< BXLink > p;                   ///< the node
+
+ BXNode( void ) = default;
+
+ BXNode( std::shared_ptr< BXLink > l ) noexcept : p( std::move( l ) ) {}
+
+ BXNode( const BXNode & n ) : p( copy( n.p ) ) {}
+
+ BXNode( BXNode && ) noexcept = default;
+
+ BXNode & operator=( const BXNode & n ) {
+  if( this != & n )
+   p = copy( n.p );
+  return( *this );
+  }
+
+ BXNode & operator=( BXNode && ) noexcept = default;
+
+ BXLink * operator->( void ) const noexcept { return( p.get() ); }
+
+ private:
+
+ static std::shared_ptr< BXLink > copy(
+                                     const std::shared_ptr< BXLink > & l ) {
+  if( ! l )
+   return( nullptr );
+  auto c = std::make_shared< BXLink >();
+  c->change = l->change;
+  c->parent = l->parent;
+  c->depth = l->depth;
+  c->bound = l->bound;
+  c->estimate = l->estimate;
+  c->evaluated = l->evaluated;
+  c->pruned = l->pruned;
+  c->branches = l->branches;
+  c->estimates = l->estimates;
+  c->found = l->found;
+  if( l->solution )
+   c->solution.reset( l->solution->clone() );
+  return( c );
+  }
+
+ };  // end( struct( BXNode ) )
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -*/
+/// what the workers share: the data of the BranchAndXSolver
+
+struct BXContext {
+
+ using Relaxations = std::vector< std::pair< RelaxationSolver * ,
+                                             Solver * > >;
+ using Heuristics = std::vector< std::pair< ChangeSolver * , Solver * > >;
+
+ BXContext( double rt , double at , bool min , bool e , bool l ,
+            std::mutex & gm , Deadline d , std::atomic< double > & inc ,
+            std::atomic< long > & ev )
+  : relTol( rt ) , absTol( at ) , minimizing( min ) , eager( e ) ,
+    lifo( l ) , globalMutex( gm ) , deadline( d ) , incumbent( inc ) ,
+    evaluated( ev ) {}
+
+ double relTol;                          ///< the relative tolerance
+ double absTol;                          ///< the absolute tolerance
+ bool minimizing;                        ///< the sense of the Block
+ bool eager;                             ///< the eager bounding protocol
+ bool lifo;                              ///< the first branch last
+ std::mutex & globalMutex;               ///< of the BranchAndXSolver
+ Deadline deadline;                      ///< the end of the time budget
+ /// the incumbent of the GlobalInformation, which the inner Solver read
+ /// [see GlobalInformation::str_Incumbent]
+ std::atomic< double > & incumbent;
+ /// the evaluations of the search [see get_evaluated_nodes()]
+ std::atomic< long > & evaluated;
+ /// the bounds of the nodes set aside unresolved, under unresolvedMutex
+ std::vector< double > unresolved;
+ std::mutex unresolvedMutex;             ///< of unresolved
+ std::vector< Relaxations * > relaxation;  ///< of each worker
+ std::vector< Heuristics * > heuristic;    ///< of each worker
+ std::atomic< int > error{ Solver::kOK };  ///< the first error, if any
+
+ /// the sign that turns a value of the Block into one to minimize
+ [[nodiscard]] double sign( void ) const { return( minimizing ? 1 : -1 ); }
+
+ };  // end( struct( BXContext ) )
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -*/
+/// the evaluator of a worker: its Solver, and the path of the node they
+/// sit on, with the undo Changes of its own
+
+class BXWorker {
+
+ public:
+
+ BXWorker( BXContext & c , unsigned i )
+  : f_c( c ) , f_i( i ) , f_best( c.sign() * Inf< double >() ) ,
+    f_cell( f_best ) {
+  for( auto & p : * c.relaxation[ i ] )
+   f_solvers.push_back( p.first );
+  for( auto & p : * c.heuristic[ i ] )
+   f_solvers.push_back( p.first );
+  }
+
+ BXWorker( BXWorker && w ) noexcept
+  : f_c( w.f_c ) , f_i( w.f_i ) , f_solvers( std::move( w.f_solvers ) ) ,
+    v_path( std::move( w.v_path ) ) , f_best( w.f_best ) ,
+    f_sol( w.f_sol ) , f_cell( w.f_cell.load() ) {
+  w.v_path.clear();
+  w.f_sol = nullptr;
+  }
+
+ /// back to the root, so that the Solver are where they started
+ ~BXWorker() {
+  move_to( nullptr );
+  delete f_sol;
+  }
+
+ /// the incumbent z of the search, in the sense of PBeFS, which the
+ /// worker evaluates its next node against, and which the incumbent of the
+ /// GlobalInformation is lowered to, so that the inner Solver read it as in
+ /// the own tree; z is the same for all the workers of a round of the
+ /// deterministic search, which stays deterministic
+ void cutoff( double z ) {
+  f_best = f_c.sign() * z;
+  f_cell.store( f_best );
+  double g = f_c.incumbent.load();
+  while( improves( f_best , g , f_c.minimizing ) &&
+         ( ! f_c.incumbent.compare_exchange_weak( g , f_best ) ) ) {}
+  }
+
+ /// the evaluation of the node n, done now unless already done, whose
+ /// feasible value is the one found by the node
+ PB::Evaluation evaluate( BXNode & n ) {
+  if( ! n->evaluated )
+   evaluate_here( n.p );
+  PB::Evaluation e;
+  e.bound = f_c.sign() * n->bound;
+  e.infeasible = n->pruned && std::isnan( n->found );
+  if( ! std::isnan( n->found ) )
+   e.feasible = f_c.sign() * n->found;
+  return( e );
+  }
+
+ /// the children of the evaluated node n, evaluated now with the eager
+ /// protocol (and then given only if they survive), the first branch
+ /// given last when the open set is a stack
+ template< class F >
+ void branch( const BXNode & n , F && f ) {
+  std::vector< std::shared_ptr< BXLink > > kids;
+  kids.reserve( n->branches.size() );
+  for( std::size_t i = 0 ; i < n->branches.size() ; ++i ) {
+   auto k = std::make_shared< BXLink >();
+   k->change = n->branches[ i ];
+   k->parent = n.p;
+   k->depth = n->depth + 1;
+   k->bound = n->bound;                 // inherited
+   if( i < n->estimates.size() )
+    k->estimate = n->estimates[ i ];
+   if( f_c.eager ) {
+    evaluate_here( k );
+    if( k->pruned && std::isnan( k->found ) )
+     continue;
+    }
+   kids.push_back( std::move( k ) );
+   }
+  n->branches.clear();
+  n->estimates.clear();
+  if( f_c.lifo )
+   std::reverse( kids.begin() , kids.end() );
+  for( auto & k : kids ) {
+   const double b = f_c.sign() * k->bound;
+   f( BXNode( std::move( k ) ) , b );
+   }
+  }
+
+ private:
+
+ // evaluates the node n [see evaluateNode()], and asks for its branching
+ // Changes while the Solver are on it
+ void evaluate_here( const std::shared_ptr< BXLink > & n ) {
+  move_to( n );
+  f_c.evaluated.fetch_add( 1 , std::memory_order_relaxed );
+  DFSNode tmp( nullptr );
+  tmp.set_bound( n->bound );
+  // a node with no undo Change is the root to the evaluation, which tells
+  // an infeasible root from any other infeasible node: the node borrows the
+  // undo Change of the worker, and gives it back before it dies
+  if( n->change )
+   tmp.set_toFather( v_path.back().second );
+  bool toPrune = false;
+  RelaxationSolver * bs = nullptr;
+  // against the incumbent of the worker [see cutoff()]
+  const int res = evaluateNode( & tmp , f_solvers , f_c.relaxation[ f_i ] ,
+                                f_c.heuristic[ f_i ] , f_c.minimizing ,
+                                f_best , f_sol , & f_cell , f_c.deadline ,
+                                toPrune , bs , 1 , f_c.relTol , f_c.absTol ,
+                                f_c.globalMutex , nullptr , false );
+  tmp.set_toFather( nullptr );
+  n->evaluated = true;
+  n->bound = tmp.get_bound();
+  if( f_sol ) {                         // found by this node
+   n->solution.reset( f_sol );
+   n->found = f_best;
+   f_sol = nullptr;
+   }
+  if( inconclusive( res ) ) {           // set aside, as if fenced
+   {
+    std::lock_guard< std::mutex > guard( f_c.unresolvedMutex );
+    f_c.unresolved.push_back( n->bound );
+    }
+   n->pruned = true;
+   return;
+   }
+  if( res != Solver::kOK ) {
+   // an infeasible root is no error: the search ends with no incumbent,
+   // and compute() tells that the problem is infeasible
+   if( ( res != Solver::kInfeasible ) || n->change ) {
+    int ok = Solver::kOK;
+    f_c.error.compare_exchange_strong( ok , res );
+    }
+   n->pruned = true;
+   return;
+   }
+  n->pruned = toPrune || tmp.is_infeasible() ||
+              cannot_improve( n->bound , f_cell.load() ,
+                              f_c.minimizing , f_c.relTol , f_c.absTol );
+  if( ( ! n->pruned ) && bs ) {
+   for( Change * c : bs->branch() )
+    n->branches.emplace_back( c );
+   if( auto be = dynamic_cast< BranchEstimator * >( bs ) ) {
+    n->estimates = be->branch_estimates();
+    if( n->estimates.size() != n->branches.size() )
+     n->estimates.clear();
+    }
+   }
+  }
+
+ // moves the Solver from their node to n (nullptr is the root): up to the
+ // deepest common ancestor by the undo Changes, then down by the Changes,
+ // the first Solver giving the undo Change [see moveBetweenNodes()]; the
+ // common ancestor is found climbing from n only until a node sits in the
+ // path at the position of its depth, the path being a chain from the root,
+ // so that a move costs its own steps rather than the depth of n
+ void move_to( const std::shared_ptr< BXLink > & n ) {
+  v_down.clear();
+  const std::shared_ptr< BXLink > * x = & n;
+  for( ; * x && ( * x )->change ; x = & ( * x )->parent ) {
+   const auto d = std::size_t( ( * x )->depth );
+   if( ( d >= 1 ) && ( d <= v_path.size() ) &&
+       ( v_path[ d - 1 ].first.get() == x->get() ) )
+    break;
+   v_down.push_back( x );
+   }
+  const std::size_t k = ( * x && ( * x )->change )
+                        ? std::size_t( ( * x )->depth ) : 0;
+  while( v_path.size() > k ) {
+   Change * undo = v_path.back().second;
+   for( auto s : f_solvers )
+    s->apply( undo , false );
+   delete undo;
+   v_path.pop_back();
+   }
+  for( auto it = v_down.rbegin() ; it != v_down.rend() ; ++it ) {
+   const std::shared_ptr< BXLink > & y = ** it;
+   Change * undo = nullptr;
+   bool first = true;
+   for( auto s : f_solvers ) {
+    if( first )
+     undo = s->apply( y->change.get() , true );
+    else
+     s->apply( y->change.get() , false );
+    first = false;
+    }
+   v_path.emplace_back( y , undo );
+   }
+  }
+
+ BXContext & f_c;                               ///< the shared data
+ unsigned f_i;                                  ///< the index of the worker
+ std::list< ChangeSolver * > f_solvers;         ///< its Solver
+ /// the nodes from the root to that of the Solver, with the undo Changes
+ std::vector< std::pair< std::shared_ptr< BXLink > , Change * > > v_path;
+ /// the nodes that a move descends, deepest first, as the pointers that
+ /// hold them (n, or the parent of a node of the move) [see move_to()]
+ std::vector< const std::shared_ptr< BXLink > * > v_down;
+ /// by synchronous rounds, the incumbent of the worker [see cutoff()]: its
+ /// value, the solution found by the node being evaluated, if any, and the
+ /// value as the cell that evaluateNode() reads
+ double f_best;
+ Solution * f_sol = nullptr;
+ std::atomic< double > f_cell;
+
+ };  // end( class( BXWorker ) )
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -*/
+/// the tree of the BranchAndXSolver as a BranchAndBound problem; the values
+/// are those of the Block times BXContext::sign(), so that it minimizes
+
+struct BXTree {
+
+ using node_type = BXNode;
+ static constexpr PB::Sense sense = PB::Sense::minimize;
+
+ BXContext & c;                                 ///< the shared data
+
+ [[nodiscard]] node_type root( void ) const {
+  auto r = std::make_shared< BXLink >();
+  r->bound = c.minimizing ? - Inf< double >() : Inf< double >();
+  return( r );
+  }
+
+ [[nodiscard]] BXWorker make_worker( unsigned i ) const {
+  return( BXWorker( c , i ) );
+  }
+
+ /// the estimate of the best value under n, which orders the nodes of a
+ /// best-estimate search: the one given by the RelaxationSolver that
+ /// branched, never better than the bound of n, or the bound if none
+ [[nodiscard]] double estimate( const node_type & n ) const {
+  double e = n->bound;
+  if( ! std::isnan( n->estimate ) )
+   e = c.minimizing ? std::max( n->estimate , n->bound )
+                    : std::min( n->estimate , n->bound );
+  return( c.sign() * e );
+  }
+
+ };  // end( struct( BXTree ) )
+
+}  // anonymous namespace
+
+/*--------------------------------------------------------------------------*/
 /*----------------- METHODS OF BranchAndXSolver ----------------------------*/
 /*--------------------------------------------------------------------------*/
 /*-------------------------- PROTECTED METHODS -----------------------------*/
@@ -800,6 +1185,14 @@ double BranchAndXSolver::no_incumbent( void ) const
 {
  return( f_Block->get_objective_sense() == Objective::eMax
 	 ? - Inf< double >() : Inf< double >() );
+ }
+
+/*--------------------------------------------------------------------------*/
+
+double BranchAndXSolver::start_incumbent( void ) const
+{
+ return( f_Block->get_objective_sense() == Objective::eMax ? lwCutOff
+                                                           : upCutOff );
  }
 
 /*--------------------------------------------------------------------------*/
@@ -879,12 +1272,15 @@ int BranchAndXSolver::compute( bool changedvars )
  // depth-first one, whose worker forest is not kept [see ParallelDFSSolve()]
  const bool parallelDFS = ( solveType == DFS ) &&
                           ( get_int_par( intMaxThread ) > 1 );
+ // the branch-and-bound of PBeFS, which retains no tree either
+ const bool astar = ( treeExplorer != OwnExplorer );
 
  // incumbent-dependent local fixing folded into the branching Changes is
  // unsafe when the tree is retained across re-solves with different
  // incumbents: forbid it in that case, allow it otherwise [see
  // GlobalInformation::local_fixing_allowed()]
- f_lfaCell->store( ! ( ( reoptimize > 0 ) && ( ! parallelDFS ) ) );
+ f_lfaCell->store( ! ( ( reoptimize > 0 ) && ( ! parallelDFS ) &&
+                       ( ! astar ) ) );
 
  // nothing changed since the last solve, which has ended: its answer
  // stands; one stopped by a budget goes on instead [see Solver::kStopTime]
@@ -905,12 +1301,14 @@ int BranchAndXSolver::compute( bool changedvars )
   // different Modification or-ed together (an added Variable and an added
   // Constraint, say) may read as one that the tree does not survive
   if( ( changes == Modification::eModAll ) || ( ! reoptimize ) ||
-      parallelDFS )
+      parallelDFS || astar )
    discardRetainedTree();
 
   bestBound = no_incumbent();
   // no incumbent yet [see no_incumbent() and GlobalInformation::str_Incumbent]
-  f_incumbentCell->store( bestBound );
+  // but the cutoff, if any, which the nodes are pruned against as if it were
+  // one [see start_incumbent()]
+  f_incumbentCell->store( start_incumbent() );
   // one exploration, parameterized by the open set that the strategy asks
   // for [see treeSolve()]; the only separate one is the parallel depth-first,
   // which runs its own workers [see ParallelDFSSolve()]
@@ -923,10 +1321,14 @@ int BranchAndXSolver::compute( bool changedvars )
     int result = Solver::kError;
     ~SolveStateGuard() { state = result; }
     } stateGuard{ f_state };
-   stateGuard.result =
-     parallelDFS ? ParallelDFSSolve( globalMutex ,
-				     get_int_par( intMaxThread ) )
-		 : treeSolve( globalMutex );
+   if( astar )
+    stateGuard.result = PBeFSSolve( globalMutex ,
+				    get_int_par( intMaxThread ) );
+   else
+    stateGuard.result =
+      parallelDFS ? ParallelDFSSolve( globalMutex ,
+				      get_int_par( intMaxThread ) )
+		  : treeSolve( globalMutex );
    }
 
   const bool minimizing = f_Block->get_objective_sense() != Objective::eMax;
@@ -935,9 +1337,16 @@ int BranchAndXSolver::compute( bool changedvars )
 			    : std::max( f_open_bound , fenced );
 
   // an exploration that has been completed without ever finding a feasible
-  // solution proves that there is none
-  if( ( f_state == kOK ) && ( bestBound == no_incumbent() ) )
-   f_state = kInfeasible;
+  // solution proves that there is none, or, with a cutoff, none better than
+  // it, which the bound on the side of the nodes then says [see get_lb()]
+  if( ( f_state == kOK ) && ( bestBound == no_incumbent() ) ) {
+   if( start_incumbent() == no_incumbent() )
+    f_state = kInfeasible;
+   else {
+    f_state = kCutOff;
+    f_open_bound = start_incumbent();
+    }
+   }
   }
 
  // The summary also covers an eager root closed without entering explore(),
@@ -1113,14 +1522,43 @@ int BranchAndXSolver::explore( OpenList & open , std::mutex & globalMutex ,
  ExploringNode * oldNode = nullptr;
  int iterations = 0;      // extractions from the open set, for the log
  std::vector< ExploringNode * > kept;  // surviving children of a node
+ // whether the loop stopped at a node whose bound cannot improve the
+ // incumbent, which the open set gives best bound first: none of the open
+ // nodes can, and they are all fenced as they would be at their pop
+ bool fenced = false;
 
  while( ( ! open.empty() ) && ( nodeBudget > 1 ) &&
         ( timeBudget > std::chrono::duration< double >(
            std::chrono::high_resolution_clock::now() - start ).count() ) ) {
+  if( double next ; open.next_bound( next ) &&
+      cannot_improve( next , f_incumbentCell->load() , minimizing , relTol ,
+                      absTol ) ) {
+   fenced = true;
+   break;
+   }
   nodeBudget--;
   ++iterations;
   oldNode = currentNode;
   currentNode = open.pop();
+
+  // a node that can no longer improve the incumbent is pruned where it is,
+  // the solvers staying where they are, unless that would delete the node
+  // they are on; a retained tree keeps it in the fenced frontier instead,
+  // which needs the solvers on it
+  if( ( ! retain ) &&
+      cannot_improve( currentNode->get_bound() , f_incumbentCell->load() ,
+                      minimizing , relTol , absTol ) &&
+      ExploringNode::can_prune_away( currentNode , oldNode ) ) {
+   if( f_log )
+    logNode( f_log , iterations , currentNode , bestBound ,
+	     std::chrono::duration< double >(
+	      std::chrono::high_resolution_clock::now() - start ).count() ,
+	     0 , true );
+   ExploringNode::prune_away( currentNode );
+   currentNode = oldNode;
+   continue;
+   }
+
   if( currentNode->get_parent() )   // the root: the solvers are already there
    ExploringNode::moveBetweenNodes( oldNode , currentNode , solvers );
 
@@ -1137,7 +1575,9 @@ int BranchAndXSolver::explore( OpenList & open , std::mutex & globalMutex ,
    // No evaluation took place: do not add a row to the evaluation log.
    }
   else if( ! currentNode->is_evaluated() ) {
-   auto evalStart = std::chrono::high_resolution_clock::now();
+   decltype( start ) evalStart;  // the clock is read for the log only
+   if( f_log )
+    evalStart = std::chrono::high_resolution_clock::now();
    f_evaluated_nodes.fetch_add( 1 , std::memory_order_relaxed );
    res = evaluateNode( currentNode , *solvers , &f_RelaxationSolvers ,
 		       &f_HeuristicSolvers , minimizing , bestBound ,
@@ -1203,7 +1643,9 @@ int BranchAndXSolver::explore( OpenList & open , std::mutex & globalMutex ,
      continue;
      }
     bool toPrune = false;
-    auto evalStart = std::chrono::high_resolution_clock::now();
+    decltype( start ) evalStart;  // the clock is read for the log only
+    if( f_log )
+     evalStart = std::chrono::high_resolution_clock::now();
     f_evaluated_nodes.fetch_add( 1 , std::memory_order_relaxed );
     res =
       evaluateNode( new_node , *solvers , &f_RelaxationSolvers ,
@@ -1310,13 +1752,17 @@ int BranchAndXSolver::explore( OpenList & open , std::mutex & globalMutex ,
 
  // the nodes left open when a budget stops the loop are taken out of the
  // open set: the exploration is complete only if none of them can improve
- // the incumbent, whatever the budgets that remain
+ // the incumbent, whatever the budgets that remain; those left when the
+ // loop stopped at a fenced node are all fenced
  bool complete = true;
  std::vector< ExploringNode * > leftOpen;
  // the global relaxation bound: the best among those of the open nodes
  f_open_bound = minimizing ? Inf< double >() : - Inf< double >();
  while( ! open.empty() ) {
   auto node = open.pop();
+  leftOpen.push_back( node );
+  if( fenced )             // fenced, as at their pop: no open bound
+   continue;
   if( ! cannot_improve( node->get_bound() , f_incumbentCell->load() ,
                         minimizing , relTol , absTol ) )
    complete = false;
@@ -1324,7 +1770,6 @@ int BranchAndXSolver::explore( OpenList & open , std::mutex & globalMutex ,
                                         node->get_bound() )
                             : std::max( f_open_bound ,
                                         node->get_bound() );
-  leftOpen.push_back( node );
   }
 
  // move the :ChangeSolver back to the root
@@ -1336,7 +1781,8 @@ int BranchAndXSolver::explore( OpenList & open , std::mutex & globalMutex ,
 
  if( retain ) {
   // retain the tree for future reoptimizations: the nodes left in the open
-  // set (early stops) are open work, hence part of the frontier to re-seed
+  // set (early stops) are open work, and those fenced are of the fenced
+  // frontier, hence both part of the frontier to re-seed
   subOptimalNodes.insert( subOptimalNodes.end() , leftOpen.begin() ,
                           leftOpen.end() );
   f_treeRoot = rootNode;
@@ -1872,6 +2318,114 @@ int BranchAndXSolver::ParallelDFSSolve( std::mutex & globalMutex , int K )
  return( result.load() );
 
  }  // end( BranchAndXSolver::ParallelDFSSolve )
+
+/*--------------------------------------------------------------------------*/
+
+int BranchAndXSolver::PBeFSSolve( std::mutex & globalMutex , int K )
+{
+ K = std::max( 1 , K );
+ // the copies of the Block and their Solver last as long as this solve
+ struct DropWorkers {
+  BranchAndXSolver * bxs;
+  ~DropWorkers() { bxs->dropWorkerSolvers(); }
+  } dropWorkers{ this };
+ createWorkerSolvers( Index( K ) );
+ const bool minimizing =
+  ( f_Block->get_objective_sense() != Objective::eMax );
+ BXContext c( relTol , absTol , minimizing , boundingProtocol == Eager ,
+              ( solveType == DFS ) || ( solveType == BestFSDive ) ,
+              globalMutex , f_deadline , * f_incumbentCell ,
+              f_evaluated_nodes );
+ for( auto & ws : v_workerSolvers ) {
+  c.relaxation.push_back( & ws.relaxation );
+  c.heuristic.push_back( & ws.heuristic );
+  }
+
+ // the strategy as a selection of PBeFS: the dive of BestFSDive goes
+ // down to a leaf whatever the bound of the child
+ PB::ParallelBBOptions o;
+ const auto select = []( auto & b , int m ) {
+  switch( m ) {
+   case( DFS ):    b.selection = PB::Selection::depth_first; break;
+   case( BFS ):    b.selection = PB::Selection::breadth_first; break;
+   case( BestFS ): b.selection = PB::Selection::best_first; break;
+   case( BestEstimate ): b.selection = PB::Selection::best_estimate; break;
+   default:
+    b.selection = PB::Selection::plunging;
+    b.plunge_gap = Inf< double >();
+   }
+  };
+ select( o , solveType );
+ // the racers, at most one per worker [see vintPBeFSRace]
+ for( std::size_t k = 0 ; ( k < pbefsRace.size() ) && ( k < Index( K ) ) ;
+      ++k ) {
+  o.race.emplace_back();
+  select( o.race.back() , pbefsRace[ k ] );
+  }
+ if( pbefsRaceNodes > 0 )
+  o.race_nodes = std::size_t( pbefsRaceNodes );
+ o.rel_gap = relTol;
+ o.abs_gap = absTol == Inf< double >() ? 0 : absTol;
+ if( nodeBudget < INT_MAX )
+  o.node_limit = std::size_t( std::max( 1 , nodeBudget ) );
+ if( timeBudget < Inf< double >() )
+  o.time_limit = timeBudget;
+ o.threads = unsigned( K );
+ if( pbefsSpawnDepth > 0 )
+  o.spawn_depth = unsigned( pbefsSpawnDepth );
+ if( pbefsBudget > 0 )
+  o.budget = std::uint64_t( pbefsBudget );
+ o.split_shared = pbefsSplitShared;
+ if( start_incumbent() != no_incumbent() )
+  o.incumbent = c.sign() * start_incumbent();
+
+ const BXTree t{ c };
+ const auto s = PB::parallel_branch_and_bound( t ,
+                                               PB::bb_scheme( pbefsScheme ) ,
+                                               o );
+
+ if( c.error.load() != kOK )
+  return( c.error.load() );
+ // the solution is that of the incumbent node
+ if( s.node && ( *s.node )->solution ) {
+  bestBound = ( *s.node )->found;
+  f_incumbentCell->store( bestBound );
+  delete bestSolution;
+  bestSolution = ( *s.node )->solution.release();
+  }
+ // the nodes set aside unresolved bound what is left, as the open ones do
+ // [see add_unresolved_bounds()]
+ v_unresolved.insert( v_unresolved.end() , c.unresolved.begin() ,
+                      c.unresolved.end() );
+ switch( s.status ) {
+  case( PB::BBStatus::node_limit ):
+   f_open_bound = c.sign() * s.bound;
+   add_unresolved_bounds( minimizing );
+   return( kStopIter );
+  case( PB::BBStatus::time_limit ):
+   f_open_bound = c.sign() * s.bound;
+   add_unresolved_bounds( minimizing );
+   return( kStopTime );
+  default:
+   f_open_bound = minimizing ? Inf< double >() : - Inf< double >();
+   if( add_unresolved_bounds( minimizing ) )
+    return( out_of_time() ? kStopTime : kLowPrecision );
+   return( kOK );
+  }
+ }  // end( BranchAndXSolver::PBeFSSolve )
+
+/*--------------------------------------------------------------------------*/
+
+void BranchAndXSolver::checkPBeFSScheme( const std::string & name )
+{
+ try {
+  ( void ) PB::bb_scheme( name );
+  }
+ catch( const std::invalid_argument & ) {
+  throw( std::invalid_argument( "BranchAndXSolver::set_par: PBeFS has no "
+                                "scheme " + name ) );
+  }
+ }
 
 /*--------------------------------------------------------------------------*/
 

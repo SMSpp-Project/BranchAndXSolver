@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- the parameters `intPBeFSSpawnDepth` and `intPBeFSBudget`, the spawn depth
+  of the schemes `depthbounded` and `ordered` of PBeFS and the backtracks
+  after which the scheme `budget` spawns tasks, whose defaults (those of
+  PBeFS) leave most of the workers idle on more than 4 of them
+
+- the parameter `intPBeFSSplitShared`, by which the workers of the scheme
+  `selfsplit` of PBeFS share their incumbent
+
+- `dblUpCutOff` (`dblLwCutOff` when maximizing) is the incumbent that the
+  exploration starts from, so that the nodes are pruned against it, and a
+  solve with no solution better than it ends in `kCutOff`
+
+- the race of PBeFS before its scheme, by `vintPBeFSRace` (the strategy of
+  each racer) and `intPBeFSRaceNodes`, and
+  `vstrWorkerBlockSolverConfigurationFile`, the BlockSolverConfig of each
+  worker of the parallel explorations but the first, so that the racers
+  (and the workers) may have differently configured inner Solver
+
 ### Changed
 
 - the makefiles give the shared library of the module by default, a DLL on
@@ -31,6 +51,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `kLowPrecision`)
 
 ### Fixed
+
+- the exploration of PBeFS gives its incumbent to the GlobalInformation
+  [see `GlobalInformation::str_Incumbent`] as it improves, where it stayed at
+  the cutoff, so that the inner Solver that read it (e.g., to fix by reduced
+  costs) see it as in the own tree, and it counts its evaluations in
+  `get_evaluated_nodes()`, which gave 0
 
 - reject `NaN` relaxation bounds, non-finite true solution values and
   contradictory certificates before updating the incumbent; construct a
@@ -115,6 +141,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `BranchEstimator` (`BranchingRule.h` of SMS++), and the bound of the
   parent otherwise, and never better than the bound of the node, which
   still prunes it
+
+- the parameter `intTreeExplorer`, by which the tree is explored by the
+  branch-and-bound of PBeFS instead of the explorations of the
+  BranchAndXSolver, on `intMaxThread` workers and by the scheme of PBeFS
+  that `strPBeFSScheme` names (`"shared"` by default), which is given to
+  PBeFS as it is, with the same strategies (`BestEstimate` included),
+  bounding protocols, tolerances and budgets; each worker moves its own
+  inner Solver along the Changes of the path of a node and evaluates it
+  against the incumbent that PBeFS gives it, so that the outcome is that of
+  the scheme, also when the scheme makes it the same at every run; PBeFS is
+  found with `find_package` or downloaded at a fixed commit, and in the
+  makefiles through `extlib/makefile-libPBeFS`
 
 - the C++20 module `smspp.branchandxsolver` (`src/BranchAndXSolver.cppm`),
   which exports every name that the headers declare at namespace scope and

@@ -57,6 +57,26 @@ if (NOT hasParent)
     find_package(SMS++ REQUIRED)
 endif ()
 
+# PBeFS, whose branch-and-bound may explore the tree [see
+# intTreeExplorer]: installed, or else the sources of the commit
+# BXS_PBEFS_COMMIT, added as a subproject with the C++ threads only and
+# without the symbolic searches
+set(BXS_PBEFS_COMMIT 3cea768e341d329c47223ab34dc05b4e303eb156
+    CACHE STRING "The commit of PBeFS to download")
+find_package(PBeFS CONFIG QUIET)
+if (NOT PBeFS_FOUND)
+    set(PBEFS_WITH_OPENMP OFF)
+    set(PBEFS_WITH_MPI OFF)
+    set(PBEFS_WITH_FASTFLOW OFF)
+    set(PBEFS_WITH_SYLVAN OFF)
+    include(FetchContent)
+    FetchContent_Declare(
+            PBeFS
+            GIT_REPOSITORY https://github.com/dmeoli/PBeFS.git
+            GIT_TAG ${BXS_PBEFS_COMMIT})
+    FetchContent_MakeAvailable(PBeFS)
+endif ()
+
 # ----- Configuration header ------------------------------------------------ #
 # This will generate a *Config.h header in the build directory.
 configure_file(cmake/${modName}Config.h.in ${modName}Config.h)
@@ -111,6 +131,7 @@ target_include_directories(
 # PUBLIC means they will be linked also to the targets that depend on this
 # library.
 target_link_libraries(${modName} PUBLIC ${modNamespace}::SMS++)
+target_link_libraries(${modName} PRIVATE PBeFS::PBeFS)
 
 # This alias is defined so that executables in this same project can use
 # the library with this notation.
