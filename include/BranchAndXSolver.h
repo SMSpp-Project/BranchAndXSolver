@@ -1836,8 +1836,8 @@ class Node {
 /*--------------------------------------------------------------------------*/
 /// the Node used by the workers of the parallel depth-first exploration
 /** In the recursive depth-first exploration of the workers of
- * ParallelDFSSolve() no explicit tree structure is needed (the recursion stack is the path to the root), so a DFSNode is
- * just a plain Node. */
+ * ParallelDFSSolve() no explicit tree structure is needed (the recursion
+ * stack is the path to the root), so a DFSNode is just a plain Node. */
 
 class DFSNode : public Node {
 

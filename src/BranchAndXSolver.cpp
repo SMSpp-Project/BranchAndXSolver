@@ -275,11 +275,10 @@ static bool computeAllParallel( const std::vector< SolverPtr > & slvrs ,
  * discarded. The incumbent is given to every relaxation as its cutoff
  * (dblUpCutOff when minimizing, dblLwCutOff when maximizing), so that one
  * proven beyond it stops there: returning kCutOff, and the node is fenced by
- * bound when its certificate proves the cutoff, or kInfeasible, and the node is fenced as
- * infeasible. With
- * \p nThreads > 1 (and no shared incumbent lock) the several relaxations are
- * computed concurrently, bit-identically to the serial reduction [see
- * computeAllParallel()].
+ * bound when its certificate proves the cutoff, or kInfeasible, and the node
+ * is fenced as infeasible. With \p nThreads > 1 (and no shared incumbent
+ * lock) the several relaxations are computed concurrently, bit-identically to
+ * the serial reduction [see computeAllParallel()].
  *  @return the sol_type [see Solver.h] of the computation */
 
 static int computeRelaxations(
@@ -1760,8 +1759,10 @@ int BranchAndXSolver::explore( OpenList & open , std::mutex & globalMutex ,
  while( ! open.empty() ) {
   auto node = open.pop();
   leftOpen.push_back( node );
-  if( fenced )             // fenced, as at their pop: no open bound
+  if( fenced ) {           // fenced, as at their pop: no open bound
+   record_fenced( node->get_bound() , minimizing );
    continue;
+   }
   if( ! cannot_improve( node->get_bound() , f_incumbentCell->load() ,
                         minimizing , relTol , absTol ) )
    complete = false;
