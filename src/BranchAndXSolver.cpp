@@ -1549,11 +1549,10 @@ int BranchAndXSolver::explore( OpenList & open , std::mutex & globalMutex ,
       cannot_improve( currentNode->get_bound() , f_incumbentCell->load() ,
                       minimizing , relTol , absTol ) &&
       ExploringNode::can_prune_away( currentNode , oldNode ) ) {
-   if( f_log )
-    logNode( f_log , iterations , currentNode , bestBound ,
-	     std::chrono::duration< double >(
-	      std::chrono::high_resolution_clock::now() - start ).count() ,
-	     0 , true );
+   // its bound, which may be below the incumbent within the tolerances,
+   // still bounds the region it fences [see get_lb()]; it was not evaluated
+   // here, hence it has no row of its own in the log
+   record_fenced( currentNode->get_bound() , minimizing );
    ExploringNode::prune_away( currentNode );
    currentNode = oldNode;
    continue;
