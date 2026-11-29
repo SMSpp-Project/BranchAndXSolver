@@ -27,6 +27,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   worker of the parallel explorations but the first, so that the racers
   (and the workers) may have differently configured inner Solver
 
+- `concerned_by()` reads `Modification::eColumnOp` only if all the
+  RelaxationSolver that read the deletion of `Variable` read it, since the
+  bit is a promise of each of them rather than a kind
+
 ### Changed
 
 - with the lazy bounding protocol, a node extracted from the open set whose

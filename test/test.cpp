@@ -39,9 +39,10 @@
  * The inner Solver are given to BranchAndXSolver by the BlockSolverConfig
  * in InnerBSCfg.txt (the relaxation alone), InnerBSCfg-rounding.txt (the
  * relaxation and the heuristic), InnerBSCfg-estimate.txt and
- * InnerBSCfg-wrong-estimate.txt (the relaxations with the estimates) and
- * InnerBSCfg-unresolved.txt (the inconclusive relaxation), read from the
- * working directory.
+ * InnerBSCfg-wrong-estimate.txt (the relaxations with the estimates),
+ * InnerBSCfg-unresolved.txt (the inconclusive relaxation) and
+ * InnerBSCfg-columns.txt and InnerBSCfg-columns-mixed.txt (the relaxations
+ * that read only some kinds), read from the working directory.
  *
  * The test needs nothing but the core, so that the CI of BranchAndXSolver
  * builds this module alone. The relaxation acts on the Block rather than on
@@ -311,6 +312,35 @@ class BoxLogFailure : public BoxRelaxation
  };
 
 SMSpp_insert_in_factory_cpp_0( BoxLogFailure );
+
+/*--------------------------------------------------------------------------*/
+/// a BoxRelaxation that reads only the given kinds of Modification
+
+template< Modification::ModConcern reads >
+class BoxReads : public BoxRelaxation
+{
+ public:
+ [[nodiscard]] Modification::ModConcern concerned_by( void ) const override {
+  return( reads );
+  }
+ };
+
+/// the BoxRelaxation that deletes the columns whole
+class BoxColumns : public BoxReads< Modification::eModAbst |
+                                    Modification::eColumnOp >
+{
+ SMSpp_insert_in_factory_h;
+ };
+
+SMSpp_insert_in_factory_cpp_0( BoxColumns );
+
+/// the BoxRelaxation that reads only the physical Modification
+class BoxPhysical : public BoxReads< Modification::eModPhys >
+{
+ SMSpp_insert_in_factory_h;
+ };
+
+SMSpp_insert_in_factory_cpp_0( BoxPhysical );
 
 /*--------------------------------------------------------------------------*/
 /*---------------------------- CLASS BoxRounding ---------------------------*/
@@ -1783,6 +1813,36 @@ void test_mixed_partial_results()
  BoxPartial::certify_partial = true;
  }
 
+/*--------------------------------------------------------------------------*/
+/// what the BranchAndXSolver reads: the kinds read by any of its
+/// RelaxationSolver, eColumnOp only if each of them that reads the deletion
+/// of Variable reads it
+
+void test_concerned_columns( void )
+{
+ std::cout << "columns whole" << std::endl;
+ using M = Modification;
+ const std::vector< std::tuple< std::string , M::ModConcern , bool > >
+  cases = { { "InnerBSCfg.txt" , M::eModAnything , false } ,
+	    { "InnerBSCfg-columns.txt" , M::eModAbst | M::eModPhys , true } ,
+	    { "InnerBSCfg-columns-mixed.txt" , M::eModAnything , false } };
+ for( const auto & [ cfg , kinds , whole ] : cases ) {
+  auto inst = make( 3 , false );
+  auto bnx = new_bnx( cfg );
+  inst.block->register_Solver( bnx );
+  const auto c = bnx->concerned_by();
+  check( ( c & M::eModAll ) == kinds , cfg + ": wrong kinds read" );
+  check( bool( c & M::eColumnOp ) == whole , cfg + ": wrong eColumnOp" );
+  check( inst.block->columns_taken_whole() == whole ,
+	 cfg + ": wrong Block::columns_taken_whole()" );
+  inst.block->unregister_Solver( bnx );
+  delete bnx;
+  destroy( inst );
+  }
+ }
+
+/*--------------------------------------------------------------------------*/
+
 void test_limits( void )
 {
  std::cout << "node and time limits" << std::endl;
@@ -2279,7 +2339,8 @@ int main( void )
   test_missing_partial_bound ,
   test_partial_child_without_solution ,
   test_mixed_partial_results ,
-  test_large_finite_incumbent
+  test_large_finite_incumbent ,
+  test_concerned_columns
   };
 
  for( auto c : cases ) {

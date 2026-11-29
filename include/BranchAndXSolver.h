@@ -751,14 +751,24 @@ class BranchAndXSolver : public Solver {
   * all the kinds before they are created. What the tree needs to know of a
   * change [see keeps_tree()] is what its RelaxationSolver read of it: a
   * change that none of them reads does not change the bounds of the
-  * nodes. */
+  * nodes. Modification::eColumnOp is the exception, being a promise rather
+  * than a kind: it is read only if all of them that read the deletion of
+  * Variable (Modification::eModVarSet) read it. */
 
  [[nodiscard]] Modification::ModConcern concerned_by( void ) const override {
   if( v_created.empty() )
    return( Modification::eModAnything );
   Modification::ModConcern c = 0;
-  for( auto slvr : v_created )
-   c |= slvr->concerned_by();
+  bool whole = true;
+  for( auto slvr : v_created ) {
+   const auto r = slvr->concerned_by();
+   c |= r;
+   if( ( r & Modification::eModVarSet ) &&
+       ( ! ( r & Modification::eColumnOp ) ) )
+    whole = false;
+   }
+  if( ! whole )
+   c = Modification::ModConcern( c & ~Modification::eColumnOp );
   return( c );
   }
 

@@ -89,7 +89,12 @@ The cases are:
   nothing changed;
 - a change of variable integrality, retaining the tree when valid and
   rebuilding it when necessary, with the result compared against a solve
-  from scratch.
+  from scratch;
+- the kinds of `Modification` read (`concerned_by()`), with `BoxColumns`
+  and `BoxPhysical`, the `BoxRelaxation` that read only some kinds
+  (`InnerBSCfg-columns.txt` and `InnerBSCfg-columns-mixed.txt`):
+  `Modification::eColumnOp` is read only if each relaxation that reads the
+  deletion of `Variable` reads it.
 
 ### Partial results and branching
 
