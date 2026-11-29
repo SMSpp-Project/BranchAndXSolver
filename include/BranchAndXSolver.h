@@ -637,7 +637,7 @@ class BranchAndXSolver : public Solver {
   *   name (the default) means no BlockSolverConfig: the inner Solver
   *   already there, if any, are kept.
   *
-  * - strPBeFSScheme ["shared"]: the name of the scheme of the
+  * - strPBeFSScheme ["stealing"]: the name of the scheme of the
   *   branch-and-bound of PBeFS that explores the tree when intTreeExplorer
   *   is PBeFS, which is given to PBeFS as it is, so that every scheme of
   *   PBeFS can be named [see bb_scheme() in PBeFS]; an unknown name throws
@@ -904,7 +904,7 @@ class BranchAndXSolver : public Solver {
    return( dfltRS );
    }
   if( par == strPBeFSScheme ) {
-   static const std::string dfltScheme = "shared";
+   static const std::string dfltScheme = "stealing";
    return( dfltScheme );
    }
   return( Solver::get_dflt_str_par( par ) );
@@ -1585,7 +1585,7 @@ class BranchAndXSolver : public Solver {
 
  std::string nameRS;          ///< name of the BlockSolverConfig file
 
- std::string pbefsScheme = "shared";  ///< the scheme of PBeFS (see
+ std::string pbefsScheme = "stealing";  ///< the scheme of PBeFS (see
                                       ///< strPBeFSScheme)
 
  int pbefsSpawnDepth = 0;  ///< see intPBeFSSpawnDepth

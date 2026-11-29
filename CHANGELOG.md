@@ -29,6 +29,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- the default of `strPBeFSScheme` is `stealing`, where it was `shared`: on
+  the knapsacks, whose nodes are cheap and whose moves along the tree
+  dominate, each worker keeping to its own subtree was about three times as
+  fast on 16 workers; a problem with costly nodes, as the generalized
+  assignment, may still name `shared`
+
 - the makefiles give the shared library of the module by default, a DLL on
   Windows, as CMake does, and its objects with `SMSppSTATIC` [see
   `lib/makefile-shared` of SMS++]
