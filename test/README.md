@@ -129,6 +129,11 @@ The cases are:
   branch-and-bound of the schemes (`intBnXIncremental`, `test_incremental`),
   each value compared with that of a solve from scratch, and the nodes of
   either printed; with `intBnXIncremental` at 0, the scheme keeps no tree.
+- the kinds of `Modification` read (`concerned_by()`), with `BoxColumns`
+  and `BoxPhysical`, the `BoxRelaxation` that read only some kinds
+  (`InnerBSCfg-columns.txt` and `InnerBSCfg-columns-mixed.txt`):
+  `Modification::eVariableOp` is read only if each relaxation that reads the
+  deletion of `Variable` reads it.
 
 ### Partial results and branching
 

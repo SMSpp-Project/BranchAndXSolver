@@ -134,6 +134,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `get_frontier_counts()` and the summary line of the log tell how many
   nodes of the frontier were evaluated, shifted and fenced unevaluated
 
+- `concerned_by()` reads `Modification::eVariableOp` only if all the
+  RelaxationSolver that read the deletion of `Variable` read it, since the
+  bit is a promise of each of them rather than a kind
+
 ### Changed
 
 - PBeFS at the commit `f2c68a0` (`BXS_PBEFS_COMMIT`), with ADS at `832fea8`
