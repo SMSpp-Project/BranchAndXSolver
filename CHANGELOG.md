@@ -56,6 +56,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- a leaf of the exploration, of which the brancher gives no Change, bounds
+  the region it closes: its bound joins those of the fenced nodes, in the
+  serial exploration, in the ramp-up and in the workers of the parallel
+  depth-first one, where it was dropped, so that a bound below the incumbent
+  within the tolerances did not reach `get_lb()` (`get_ub()`)
+
+- a `BlockSolverConfig` of heuristics only, with no `RelaxationSolver` to
+  branch, is refused with `std::logic_error`, as the documentation asks,
+  where `compute()` went on and dereferenced the missing brancher
+
 - the exploration of PBeFS gives its incumbent to the GlobalInformation
   [see `GlobalInformation::str_Incumbent`] as it improves, where it stayed at
   the cutoff, so that the inner Solver that read it (e.g., to fix by reduced
