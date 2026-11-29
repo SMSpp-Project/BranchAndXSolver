@@ -1904,20 +1904,25 @@ class ExploringNode : public Node {
   * from the source to the common ancestor) and then, top-down, the node
   * Changes (descending from the common ancestor to the destination). The
   * nodes to descend are collected bottom-up in a buffer of the thread, which
-  * is taken for the call, so that a move costs no allocation. */
+  * is taken for the call, so that a move costs no allocation.
+  *
+  * @return the number of the arcs of the path, i.e., of the Changes applied
+  *         to each :ChangeSolver */
 
- static void moveBetweenNodes( ExploringNode * sourceNode ,
-                               ExploringNode * destNode ,
-                               std::list< ChangeSolver * > * solvers ) {
+ static std::size_t moveBetweenNodes( ExploringNode * sourceNode ,
+                                      ExploringNode * destNode ,
+                                      std::list< ChangeSolver * > * solvers ) {
   thread_local std::vector< ExploringNode * > buffer;
   std::vector< ExploringNode * > toDescend;
   toDescend.swap( buffer );
   toDescend.clear();
+  std::size_t up = 0;
   while( sourceNode->level != destNode->level ) {
    if( sourceNode->level > destNode->level ) {
     for( const auto s : *solvers )
      s->apply( sourceNode->toFather , false );
     sourceNode = sourceNode->parent;
+    ++up;
     }
    else {
     toDescend.push_back( destNode );
@@ -1928,6 +1933,7 @@ class ExploringNode : public Node {
    for( const auto s : *solvers )
     s->apply( sourceNode->toFather , false );
    sourceNode = sourceNode->parent;
+   ++up;
    toDescend.push_back( destNode );
    destNode = destNode->parent;
    }
@@ -1946,7 +1952,9 @@ class ExploringNode : public Node {
     modified = true;
     }
    }
+  const std::size_t steps = up + toDescend.size();
   toDescend.swap( buffer );
+  return( steps );
   }
 
 /*--------------------------------------------------------------------------*/

@@ -1429,7 +1429,8 @@ void test_integral_root( void )
 
 /*--------------------------------------------------------------------------*/
 /// Every evaluated serial node has one CSV row, including roots and nodes
-/// whose evaluation returns before branching (infeasibility, stop or error).
+/// whose evaluation returns before branching (infeasibility, stop or error);
+/// the root has no move, and each move has at least one arc.
 void test_tree_log( void )
 {
  std::cout << "per-node CSV log" << std::endl;
@@ -1466,14 +1467,24 @@ void test_tree_log( void )
    while( std::getline( input , line ) ) {
     if( line.empty() || line[ 0 ] < '0' || line[ 0 ] > '9' )
      continue;
-    check( std::count( line.begin() , line.end() , ',' ) == 9 ,
+    check( std::count( line.begin() , line.end() , ',' ) == 12 ,
 	   tag + ": wrong CSV column count" );
+    std::vector< std::string > field;
+    std::istringstream cells( line );
+    for( std::string c ; std::getline( cells , c , ',' ) ; )
+     field.push_back( c );
+    if( field.size() != 13 )
+     continue;
+    const long moves = std::stol( field[ 10 ] );
+    const long arcs = std::stol( field[ 11 ] );
+    check( arcs >= moves && ( moves > 0 || arcs == 0 ) ,
+	   tag + ": a move without arcs" );
     if( rows++ == 0 ) {
-     const auto first = line.find( ',' );
-     check( line.substr( first + 1 , 7 ) == "0,-1,0," ,
+     check( field[ 1 ] == "0" && field[ 2 ] == "-1" && field[ 3 ] == "0" ,
 	    tag + ": first row is not the root" );
+     check( moves == 0 , tag + ": the root has a move" );
      if( kind == 1 )
-      check( line.back() == '1' , tag + ": infeasible root not marked" );
+      check( field[ 9 ] == "1" , tag + ": infeasible root not marked" );
      }
     }
    const auto evaluated =

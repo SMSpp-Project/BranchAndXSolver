@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- the per-node CSV log of the serial explorations ends with the columns
+  `moves`, `moveChanges` and `moveTime`: the moves of the inner Solver
+  between two nodes since the previous line, the arcs of their paths and
+  their time, so that the log tells the time of the moves from that of the
+  evaluations; `moveBetweenNodes()` returns the length of the path
+
 - the parameters `intPBeFSSpawnDepth` and `intPBeFSBudget`, the spawn depth
   of the schemes `depthbounded` and `ordered` of PBeFS and the backtracks
   after which the scheme `budget` spawns tasks, whose defaults (those of
