@@ -37,6 +37,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- the default of `strPBeFSScheme` is `stealing`, where it was `shared`: on
+  the knapsacks, whose nodes are cheap and whose moves along the tree
+  dominate, each worker keeping to its own subtree was about three times as
+  fast on 16 workers; a problem with costly nodes, as the generalized
+  assignment, may still name `shared`
+
 - with the lazy bounding protocol, a node extracted from the open set whose
   inherited bound cannot improve the incumbent is fenced, or pruned, without
   the solvers descending into it and climbing back
