@@ -33,10 +33,8 @@
  *   rounding in the box of the child, and BoxWrongEstimate, which swaps the
  *   estimates of the two children and at times gives none;
  *
- * - BoxUnresolved, the BoxRelaxation that at every third compute() but the
- *   first says kLowPrecision, as a Lagrangian Dual not solved to the
- *   required accuracy does, leaving a node that can be neither branched
- *   upon nor fenced.
+ * - BoxUnresolved, which models an advanced partial inner result at every
+ *   third compute() and certifies its bound and branching information as kOK.
  *
  * The inner Solver are given to BranchAndXSolver by the BlockSolverConfig
  * in InnerBSCfg.txt (the relaxation alone), InnerBSCfg-rounding.txt (the
@@ -68,7 +66,9 @@
 #include <map>
 #include <memory>
 #include <random>
+#include <sstream>
 #include <string>
+#include <thread>
 #include <tuple>
 #include <vector>
 
@@ -295,6 +295,23 @@ class BoxRelaxation : public BoxBase , public RelaxationSolver {
 
 SMSpp_insert_in_factory_cpp_0( BoxRelaxation );
 
+/// A controlled failure at the root or first child for the CSV regression.
+class BoxLogFailure : public BoxRelaxation
+{
+ public:
+ int compute( bool changedvars = true ) override {
+  const int status = BoxRelaxation::compute( changedvars );
+  return( ++f_calls == fail_at ? kError : status );
+  }
+ static inline int fail_at = 1;
+
+ private:
+ int f_calls = 0;
+ SMSpp_insert_in_factory_h;
+ };
+
+SMSpp_insert_in_factory_cpp_0( BoxLogFailure );
+
 /*--------------------------------------------------------------------------*/
 /*---------------------------- CLASS BoxRounding ---------------------------*/
 /*--------------------------------------------------------------------------*/
@@ -431,12 +448,211 @@ class BoxWrongEstimate : public BoxEstimate {
 
 SMSpp_insert_in_factory_cpp_0( BoxWrongEstimate );
 
+
+
 /*--------------------------------------------------------------------------*/
 /*--------------------------- CLASS BoxUnresolved --------------------------*/
 /*--------------------------------------------------------------------------*/
-/// the BoxRelaxation that at every third compute() but the first says
-/// kLowPrecision instead of kOK, as a Lagrangian Dual not solved to the
-/// required accuracy does: the node can be neither branched upon nor fenced
+/// Bound-only partial results without certified branching information
+
+// A valid continuous bound plus an independently feasible rounded incumbent,
+// returned together with each standard partial-result status.
+// compute() is read-only, so these mocks can run beside a solving relaxation.
+// The zero incumbent is written only during serial solution extraction.
+class BoxConstantPartial : public BoxRelaxation
+{
+ public:
+ static inline int result = Solver::kStopTime;
+ static inline bool provide_solution = true;
+ int compute( bool = true ) override { return( result ); }
+ OFValue get_lb() override { return( -1 ); }
+ OFValue get_ub() override { return( 0 ); }
+ bool has_true_var_solution() override { return( provide_solution ); }
+ OFValue get_true_lb() override { return( 0 ); }
+ OFValue get_true_ub() override { return( 0 ); }
+ void get_true_var_solution( Configuration * = nullptr ) override {
+  std::vector< double > point( f_box->size() );
+  for( std::size_t i = 0 ; i < point.size() ; ++i ) {
+   const double lo = std::ceil( ( *f_box )[ i ].get_lhs() );
+   const double hi = std::floor( ( *f_box )[ i ].get_rhs() );
+   if( lo > hi )
+    throw( std::logic_error( "BoxConstantPartial: no integer point" ) );
+   point[ i ] = std::clamp( 0.0 , lo , hi );
+   }
+  if( objective_value( point ) != 0 )
+   throw( std::logic_error( "BoxConstantPartial: expected zero objective" ) );
+  write( point );
+  }
+ Solution * get_true_solution( Configuration * c = nullptr ) override {
+  get_true_var_solution( c );
+  return( f_Block->get_Solution( c , false ) );
+  }
+
+ private:
+ SMSpp_insert_in_factory_h;
+ };
+SMSpp_insert_in_factory_cpp_0( BoxConstantPartial );
+class BoxStrongPartial : public BoxConstantPartial
+{
+ public:
+ static inline int result = Solver::kStopTime;
+ int compute( bool = true ) override { return( result ); }
+ OFValue get_lb() override { return( -0.25 ); }
+
+ private:
+ SMSpp_insert_in_factory_h;
+ };
+SMSpp_insert_in_factory_cpp_0( BoxStrongPartial );
+
+class BoxNearBound : public BoxConstantPartial
+{
+ public:
+ int compute( bool = true ) override { return( kOK ); }
+ OFValue get_lb() override { return( -5e-7 ); }
+ OFValue get_ub() override { return( 5e-7 ); }
+
+ private:
+ SMSpp_insert_in_factory_h;
+ };
+SMSpp_insert_in_factory_cpp_0( BoxNearBound );
+
+/// the relaxation of BoxRelaxation, whose bound is 5e-7 worse than its value
+/// at every node, the leaves included [see test_leaf_bound()]
+class BoxLeafBelow : public BoxRelaxation
+{
+ public:
+ OFValue get_lb() override { return( BoxRelaxation::get_lb() - 5e-7 ); }
+ OFValue get_ub() override { return( BoxRelaxation::get_ub() + 5e-7 ); }
+
+ private:
+ SMSpp_insert_in_factory_h;
+ };
+SMSpp_insert_in_factory_cpp_0( BoxLeafBelow );
+
+class BoxBadCertificate : public BoxRelaxation
+{
+ public:
+ static inline int mode = 0;
+ OFValue get_lb() override {
+  return( mode == 0   ? std::numeric_limits< double >::quiet_NaN()
+	   : mode == 1 ? INFINITY
+		       : BoxRelaxation::get_lb() + 100 );
+  }
+ OFValue get_ub() override {
+  return( mode == 0   ? std::numeric_limits< double >::quiet_NaN()
+	   : mode == 1 ? -INFINITY
+		       : BoxRelaxation::get_ub() - 100 );
+  }
+
+ private:
+ SMSpp_insert_in_factory_h;
+ };
+SMSpp_insert_in_factory_cpp_0( BoxBadCertificate );
+
+class BoxPartial : public BoxRelaxation
+{
+ public:
+ static inline int result = Solver::kStopIter;
+ static inline bool stop = true;
+ static inline bool bound_available = true;
+ static inline bool root_only = false;
+ static inline bool certify_partial = true;
+ static inline int n_certified = 0;
+ static inline int n_branch = 0;
+ OFValue get_lb() override {
+  return( ! bound_available        ? -Inf< OFValue >()
+	   : root_only && calls > 1 ? -1.0
+				    : BoxRelaxation::get_lb() );
+  }
+ OFValue get_ub() override {
+  return( ! bound_available        ? Inf< OFValue >()
+	   : root_only && calls > 1 ? 1.0
+				    : BoxRelaxation::get_ub() );
+  }
+ bool has_var_solution() override {
+  return( ( ! root_only || calls == 1 ) &&
+	   BoxRelaxation::has_var_solution() );
+  }
+ int compute( bool changedvars = true ) override {
+  ++calls;
+  int status = BoxRelaxation::compute( changedvars );
+  rounded = f_val;
+  for( std::size_t i = 0 ; i < rounded.size() ; ++i )
+   rounded[ i ] = std::max( std::ceil( ( *f_box )[ i ].get_lhs() ) ,
+			    std::min( std::floor( ( *f_box )[ i ].get_rhs() ) ,
+				      std::round( rounded[ i ] ) ) );
+  if( status != kOK || ! stop )
+   return( status );
+  // The inner BoxSolver has completed its optimization. The wrapper knows
+  // whether its current bound and branching solution are ready to be used.
+  if( certify_partial && bound_available && has_var_solution() ) {
+   ++n_certified;
+   return( kOK );
+   }
+  return( result );
+  }
+ std::vector< Change * > branch() override {
+  ++n_branch;
+  return( BoxRelaxation::branch() );
+  }
+ bool has_true_var_solution() override { return( ! rounded.empty() ); }
+ OFValue get_true_lb() override { return( objective_value( rounded ) ); }
+ OFValue get_true_ub() override { return( objective_value( rounded ) ); }
+ void get_true_var_solution( Configuration * = nullptr ) override {
+  write( rounded );
+  }
+ Solution * get_true_solution( Configuration * c = nullptr ) override {
+  write( rounded );
+  return( f_Block->get_Solution( c , false ) );
+  }
+
+ private:
+ unsigned calls = 0;
+ std::vector< double > rounded;
+ SMSpp_insert_in_factory_h;
+ };
+SMSpp_insert_in_factory_cpp_0( BoxPartial );
+
+class BoxTimeProbe : public BoxPartial
+{
+ public:
+ using BoxPartial::set_par;
+ void set_par( idx_type par , double value ) override {
+  if( par == Solver::dblMaxTime )
+   limit = value;
+  else
+   BoxPartial::set_par( par , value );
+  }
+ double get_dbl_par( idx_type par ) const override {
+  return( par == Solver::dblMaxTime ? limit
+				     : BoxPartial::get_dbl_par( par ) );
+  }
+ int compute( bool changedvars = true ) override {
+  ++calls;
+  observed = limit;
+  return( BoxPartial::compute( changedvars ) );
+  }
+ OFValue get_lb() override {
+  ++queries;
+  return( BoxPartial::get_lb() );
+  }
+ OFValue get_ub() override {
+  ++queries;
+  return( BoxPartial::get_ub() );
+  }
+ bool has_true_var_solution() override {
+  ++queries;
+  return( BoxPartial::has_true_var_solution() );
+  }
+ static inline int calls = 0;
+ static inline int queries = 0;
+ static inline double observed = -1;
+
+ private:
+ double limit = std::numeric_limits< double >::infinity();
+ SMSpp_insert_in_factory_h;
+ };
+SMSpp_insert_in_factory_cpp_0( BoxTimeProbe );
 
 class BoxUnresolved : public BoxRelaxation {
 
@@ -445,16 +661,17 @@ class BoxUnresolved : public BoxRelaxation {
  int compute( bool changedvars = true ) override {
   const int status = BoxRelaxation::compute( changedvars );
   if( ( status == kOK ) && ( ( ++n_calls % 3 ) == 0 ) ) {
-   ++n_unresolved;
-   return( kLowPrecision );
+   ++n_partial;
+   // Model an advanced inner result: the wrapper certifies the completed
+   // relaxation and its branching information by returning kOK.
    }
   return( status );
   }
 
  /// the compute() of all the BoxUnresolved so far, and how many of them
- /// said kLowPrecision
+ /// certified an advanced partial inner result
  static inline int n_calls = 0;
- static inline int n_unresolved = 0;
+ static inline int n_partial = 0;
 
  private:
 
@@ -631,6 +848,12 @@ void set_int( Solver * s , const std::string & name , int value )
  s->set_par( s->int_par_str2idx( name ) , value );
  }
 
+void set_str( Solver * s , const std::string & name ,
+              const std::string & value )
+{
+ s->set_par( s->str_par_str2idx( name ) , value );
+ }
+
 int get_int( Solver * s , const std::string & name )
 {
  return( s->get_int_par( s->int_par_str2idx( name ) ) );
@@ -726,21 +949,14 @@ void solve_and_check_stop( Solver * bnx , Instance & inst , int expected ,
  }
 
 /*--------------------------------------------------------------------------*/
-/// solve with an inconclusive relaxation [see BoxUnresolved] and check that
-/// the exploration has gone on past the first node set aside, that the
-/// status says whether some of them could still improve the incumbent, and
-/// that the bounds hold on both sides of the optimum; \p bounded says that
-/// the nodes set aside have a finite bound, which a node of the frontier of
-/// a retained tree has not, since its re-evaluation starts with none [see
-/// BranchAndXSolver::reseedFrontier()]
+/// A partial status with a valid bound and solution must not stop the search.
 
-void solve_and_check_unresolved( Solver * bnx , Instance & inst ,
-                                 const std::string & name ,
-                                 bool bounded = true )
+void solve_and_check_usable_partial( Solver * bnx , Instance & inst ,
+				     const std::string & name )
 {
  const double opt = closed_form( inst.data , inst.max );
  BoxUnresolved::n_calls = 0;
- BoxUnresolved::n_unresolved = 0;
+ BoxUnresolved::n_partial = 0;
  int status = Solver::kError;
  try {
   status = bnx->compute();
@@ -752,26 +968,16 @@ void solve_and_check_unresolved( Solver * bnx , Instance & inst ,
  const double v = bnx->get_var_value();
  const double lb = bnx->get_lb() , ub = bnx->get_ub();
  std::cout << std::left << std::setw( 40 ) << name << std::right
-           << std::scientific << std::setprecision( 9 ) << " lb " << lb
-           << " ub " << ub << " status " << status << " set aside "
-           << BoxUnresolved::n_unresolved << std::endl;
- check( ( status == Solver::kOK ) || ( status == Solver::kLowPrecision ) ,
-        name + ": status " + std::to_string( status ) +
-        ", neither kOK nor kLowPrecision" );
+	   << std::scientific << std::setprecision( 9 ) << " lb " << lb
+	   << " ub " << ub << " status " << status << " partial results "
+	   << BoxUnresolved::n_partial << std::endl;
+ check( status == Solver::kOK ,
+	name + ": usable partial result stopped the search" );
  check( BoxUnresolved::n_calls > 3 ,
-        name + ": the exploration stopped at the first node set aside" );
- // a node set aside covers a part of the region that has not been explored,
- // so its bound only is valid there: the bound on its side is not the
- // optimum unless the incumbent is, and both bounds hold
+	name + ": the exploration stopped at the first partial result" );
  check( ( lb <= opt + tol ) && ( ub >= opt - tol ) ,
         name + ": the bounds do not hold" );
- check( inst.max ? v <= opt + tol : v >= opt - tol ,
-        name + ": a value better than the optimum" );
- if( status == Solver::kOK )
-  check( std::abs( v - opt ) <= tol , name + ": kOK with a wrong value" );
- else if( bounded )
-  check( inst.max ? ub < INF : lb > - INF ,
-         name + ": no relaxation bound from the nodes set aside" );
+ check( std::abs( v - opt ) <= tol , name + ": wrong optimum" );
  }
 
 /*--------------------------------------------------------------------------*/
@@ -848,55 +1054,191 @@ void test_maximization( void )
  }
 
 /*--------------------------------------------------------------------------*/
+/// the branch-and-bound of PBeFS [see intTreeExplorer]: every
+/// strategy under both bounding protocols, in both senses, by every scheme
+/// that strPBeFSScheme names, a node budget stopping it, and the
+/// infeasible boxes, while an unknown scheme is refused; one worker only,
+/// since the Box Solver write their bounds in the Block that the workers
+/// share (the tests with several workers are the batteries of the
+/// BinaryKnapsackBlock)
+
+void test_tree_explorer( void )
+{
+ std::cout << "the branch-and-bound of PBeFS" << std::endl;
+ const char * method[] = { "DFS" , "BFS" , "BestFS" , "BestFSDive" ,
+                          "BestEstimate" };
+ const auto label = []( const std::string & t ) {
+  return( "PBeFS " + t + ", " );
+  };
+ const auto pbefs = []( Solver * bnx , const std::string & t ) {
+  set_int( bnx , "intTreeExplorer" , BranchAndXSolver::PBeFS );
+  set_str( bnx , "strPBeFSScheme" , t );
+  };
+ const std::string explorers[] = { "sequential" , "shared" , "distributed" ,
+                                   "deterministic" , "selfsplit" ,
+                                   "stealing" , "multiqueue" ,
+                                   "depthbounded" , "budget" ,
+                                   "stackstealing" , "ordered" };
+
+ bool refused = false;
+ auto none = new_bnx();
+ try {
+  set_str( none , "strPBeFSScheme" , "nonesuch" );
+  }
+ catch( const std::invalid_argument & ) {
+  refused = true;
+  }
+ delete none;
+ check( refused , "PBeFS: an unknown scheme is refused" );
+
+ for( const auto & t : explorers )
+  for( bool max : { false , true } )
+   for( int m = 0 ; m < 5 ; ++m )
+    for( int p = 0 ; p < 2 ; ++p ) {
+     auto inst = make( max ? 11 : 7 , max );
+     auto bnx = new_bnx();
+     pbefs( bnx , t );
+     set_int( bnx , "intSolveMethod" , m );
+     set_int( bnx , "intBoundingProtocol" , p );
+     inst.block->register_Solver( bnx );
+     solve_and_check( bnx , inst , label( t ) +
+                      ( max ? "max, " : "min, " ) + method[ m ] +
+                      ( p ? ", lazy" : ", eager" ) );
+     destroy( inst );
+     }
+
+ for( const auto & t : explorers )
+  for( bool max : { false , true } ) {
+   const std::string tag = max ? ", max" : ", min";
+   auto inst = make( 7 , max );
+   auto bnx = new_bnx();
+   pbefs( bnx , t );
+   set_int( bnx , "intMaxNodes" , 2 );
+   inst.block->register_Solver( bnx );
+   solve_and_check_stop( bnx , inst , Solver::kStopIter ,
+                         label( t ) + "two nodes" + tag );
+   set_int( bnx , "intMaxNodes" , 0 );
+   solve_and_check( bnx , inst , label( t ) + "no node limit" + tag );
+   destroy( inst );
+   }
+
+ // the spawn depth and the budget of the skeletons, deeper and smaller
+ // than those of PBeFS
+ for( const std::string t : { "depthbounded" , "budget" , "ordered" } )
+  for( bool max : { false , true } ) {
+   auto inst = make( max ? 11 : 7 , max );
+   auto bnx = new_bnx();
+   pbefs( bnx , t );
+   set_int( bnx , "intPBeFSSpawnDepth" , 5 );
+   set_int( bnx , "intPBeFSBudget" , 3 );
+   inst.block->register_Solver( bnx );
+   solve_and_check( bnx , inst , label( t ) + "spawn depth 5, budget 3" +
+                    ( max ? ", max" : ", min" ) );
+   destroy( inst );
+   }
+
+ // the SelfSplit with the incumbent shared by the workers
+ for( bool max : { false , true } ) {
+  auto inst = make( max ? 11 : 7 , max );
+  auto bnx = new_bnx();
+  pbefs( bnx , "selfsplit" );
+  set_int( bnx , "intPBeFSSplitShared" , 1 );
+  inst.block->register_Solver( bnx );
+  solve_and_check( bnx , inst , label( "selfsplit" ) + "shared incumbent" +
+                   ( max ? ", max" : ", min" ) );
+  destroy( inst );
+  }
+
+ // an empty box, and a box with no integer point whose relaxation is not
+ // empty, as in test_infeasible(): an infeasible node is no infeasible root
+ for( const auto & t : explorers )
+  for( int kind = 0 ; kind < 2 ; ++kind )
+   for( bool max : { false , true } ) {
+    Instance inst;
+    inst.data = random_data( 7 , max );
+    inst.max = max;
+    if( kind == 0 )
+     inst.data[ 2 ].l = 1 , inst.data[ 2 ].u = 0;
+    else
+     inst.data[ 2 ].l = 0.2 , inst.data[ 2 ].u = 0.8;
+    build( inst );
+    auto bnx = new_bnx();
+    pbefs( bnx , t );
+    inst.block->register_Solver( bnx );
+    const std::string name = label( t ) +
+                             ( kind ? "no integer point" : "empty box" ) +
+                             ( max ? ", max" : ", min" );
+    const int status = bnx->compute();
+    std::cout << std::left << std::setw( 40 ) << name << std::right
+              << " status " << status << std::endl;
+    check( status == Solver::kInfeasible , name + ": status " +
+           std::to_string( status ) + ", not kInfeasible" );
+    destroy( inst );
+    }
+ }
+
+/*--------------------------------------------------------------------------*/
 /// the best-estimate search with the estimates of the children given by
 /// the relaxation [see BranchEstimator], right or misleading (swapped, and
-/// at times none), under both bounding protocols, in both senses: the
-/// estimates are asked for, the optimum is the same, and the order of the
-/// branchings depends on the estimates in at least one case
+/// at times none), by both explorers, under both bounding protocols, in
+/// both senses: the estimates are asked for, the optimum is the same, and
+/// the order of the branchings depends on the estimates in at least one
+/// case of each explorer
 
 void test_best_estimate( void )
 {
  std::cout << "best-estimate with the estimates of the relaxation"
            << std::endl;
- std::map< std::tuple< bool , bool , int > , std::vector< double > > order;
+ std::map< std::tuple< bool , int , bool , int > ,
+           std::vector< double > > order;
  for( const char * cfg : { "InnerBSCfg-estimate.txt" ,
                            "InnerBSCfg-wrong-estimate.txt" } )
-  for( bool max : { false , true } )
-   for( int p = 0 ; p < 2 ; ++p ) {
-    auto inst = make( max ? 11 : 7 , max );
-    auto bnx = new_bnx( cfg );
-    set_int( bnx , "intSolveMethod" , BranchAndXSolver::BestEstimate );
-    set_int( bnx , "intBoundingProtocol" , p );
-    inst.block->register_Solver( bnx );
-    const int before = BoxEstimate::n_estimates;
-    const bool wrong = std::string( cfg ).find( "wrong" ) !=
-                       std::string::npos;
-    const std::string name = std::string( wrong ? "wrong" : "right" ) +
-                             " estimates, " + ( max ? "max, " : "min, " ) +
-                             ( p ? "lazy" : "eager" );
-    BoxRelaxation::trace.clear();
-    solve_and_check( bnx , inst , name );
-    check( BoxEstimate::n_estimates > before ,
-           name + ": no estimate asked for" );
-    order[ { wrong , max , p } ] = BoxRelaxation::trace;
-    destroy( inst );
-    }
+  for( int t : { int( BranchAndXSolver::OwnExplorer ) ,
+                 int( BranchAndXSolver::PBeFS ) } )
+   for( bool max : { false , true } )
+    for( int p = 0 ; p < 2 ; ++p ) {
+     auto inst = make( max ? 11 : 7 , max );
+     auto bnx = new_bnx( cfg );
+     set_int( bnx , "intTreeExplorer" , t );
+     set_int( bnx , "intSolveMethod" , BranchAndXSolver::BestEstimate );
+     set_int( bnx , "intBoundingProtocol" , p );
+     inst.block->register_Solver( bnx );
+     const int before = BoxEstimate::n_estimates;
+     const bool wrong = std::string( cfg ).find( "wrong" ) !=
+                        std::string::npos;
+     const std::string name = std::string( wrong ? "wrong" : "right" ) +
+                              " estimates, " +
+                              ( t ? "PBeFS, " : "own, " ) +
+                              ( max ? "max, " : "min, " ) +
+                              ( p ? "lazy" : "eager" );
+     BoxRelaxation::trace.clear();
+     solve_and_check( bnx , inst , name );
+     check( BoxEstimate::n_estimates > before ,
+            name + ": no estimate asked for" );
+     order[ { wrong , t , max , p } ] = BoxRelaxation::trace;
+     destroy( inst );
+     }
 
- bool differ = false;
- for( bool max : { false , true } )
-  for( int p = 0 ; p < 2 ; ++p )
-   differ |= order[ { false , max , p } ] != order[ { true , max , p } ];
- check( differ , "the order does not depend on the estimates" );
+ for( int t : { int( BranchAndXSolver::OwnExplorer ) ,
+                int( BranchAndXSolver::PBeFS ) } ) {
+  bool differ = false;
+  for( bool max : { false , true } )
+   for( int p = 0 ; p < 2 ; ++p )
+    differ |= order[ { false , t , max , p } ] !=
+              order[ { true , t , max , p } ];
+  check( differ , std::string( t ? "PBeFS" : "own" ) +
+         ": the order does not depend on the estimates" );
+  }
  }
 
 /*--------------------------------------------------------------------------*/
-/// a relaxation that is inconclusive at some nodes [see BoxUnresolved]:
+/// Usable partial results [see BoxUnresolved] must not stop exploration:
 /// every strategy under both bounding protocols, both senses, and a
-/// retained tree, whose re-solve re-evaluates the nodes set aside
+/// retained tree, whose unchanged re-solve reuses the completed search
 
-void test_unresolved( void )
+void test_usable_partial_results( void )
 {
- std::cout << "nodes whose relaxation is inconclusive" << std::endl;
+ std::cout << "nodes with usable partial relaxations" << std::endl;
  const char * method[] = { "DFS" , "BFS" , "BestFS" , "BestFSDive" ,
                           "BestEstimate" };
  bool some = false;
@@ -908,20 +1250,22 @@ void test_unresolved( void )
     set_int( bnx , "intSolveMethod" , m );
     set_int( bnx , "intBoundingProtocol" , p );
     inst.block->register_Solver( bnx );
-    solve_and_check_unresolved( bnx , inst , std::string( "unresolved, " ) +
-                                ( max ? "max, " : "min, " ) + method[ m ] +
-                                ( p ? ", lazy" : ", eager" ) );
-    some |= BoxUnresolved::n_unresolved > 0;
+    solve_and_check_usable_partial(
+      bnx , inst ,
+      std::string( "usable partial, " ) + ( max ? "max, " : "min, " ) +
+	method[ m ] + ( p ? ", lazy" : ", eager" ) );
+    some |= BoxUnresolved::n_partial > 0;
     destroy( inst );
     }
- check( some , "no node set aside" );
+ check( some , "no partial result exercised" );
 
  auto inst = make( 7 , false );
  auto bnx = new_bnx( "InnerBSCfg-unresolved.txt" );
  set_int( bnx , "intReoptimize" , 1 );
  inst.block->register_Solver( bnx );
- solve_and_check_unresolved( bnx , inst , "unresolved, retained tree" );
- solve_and_check_unresolved( bnx , inst , "unresolved, re-solve" , false );
+ solve_and_check_usable_partial( bnx , inst ,
+				 "usable partial, retained tree" );
+ solve_and_check( bnx , inst , "usable partial, unchanged re-solve" );
  destroy( inst );
  }
 
@@ -984,6 +1328,155 @@ void test_infeasible( void )
  }
 
 /*--------------------------------------------------------------------------*/
+/// the race of PBeFS [see vintPBeFSRace] before a scheme, by every
+/// strategy as the racer and with a race short enough to leave the scheme
+/// nodes to explore, in both senses; one worker only, hence one racer [see
+/// test_tree_explorer()]
+
+void test_race( void )
+{
+ std::cout << "the race of PBeFS" << std::endl;
+ const char * method[] = { "DFS" , "BFS" , "BestFS" , "BestFSDive" ,
+                          "BestEstimate" };
+ for( const std::string t : { "sequential" , "shared" , "selfsplit" } )
+  for( bool max : { false , true } )
+   for( int m = 0 ; m < 5 ; ++m ) {
+    auto inst = make( max ? 11 : 7 , max );
+    auto bnx = new_bnx();
+    set_int( bnx , "intTreeExplorer" , BranchAndXSolver::PBeFS );
+    set_str( bnx , "strPBeFSScheme" , t );
+    bnx->set_par( BranchAndXSolver::vintPBeFSRace ,
+                  std::vector< int >{ m , BranchAndXSolver::BestFS } );
+    set_int( bnx , "intPBeFSRaceNodes" , 3 );
+    inst.block->register_Solver( bnx );
+    solve_and_check( bnx , inst , "race " + t + ", " + method[ m ] +
+                     ( max ? ", max" : ", min" ) );
+    destroy( inst );
+    }
+ }
+
+/*--------------------------------------------------------------------------*/
+/// a cutoff (dblUpCutOff when minimizing, dblLwCutOff when maximizing) is the
+/// incumbent that the exploration starts from: one worse than the optimum
+/// leaves it found, with no more nodes than without it, one better than the
+/// optimum ends in kCutOff with no solution and the cutoff as the bound, and
+/// back to no cutoff the same Solver finds the optimum again; by the own
+/// exploration and by that of PBeFS
+
+void test_cutoff( void )
+{
+ std::cout << "cutoff" << std::endl;
+ for( bool pb : { false , true } )
+  for( bool max : { false , true } ) {
+   const std::string name = std::string( pb ? "PBeFS" : "own" ) +
+                            ( max ? ", max" : ", min" );
+   const std::string par = max ? "dblLwCutOff" : "dblUpCutOff";
+   const double none = max ? - INF : INF;
+   auto inst = make( max ? 11 : 7 , max );
+   const double opt = closed_form( inst.data , inst.max );
+   auto bnx = new_bnx();
+   // the own exploration retains its tree, which a change of the cutoff
+   // has to discard
+   if( pb )
+    set_int( bnx , "intTreeExplorer" , BranchAndXSolver::PBeFS );
+   else
+    set_int( bnx , "intReoptimize" , 1 );
+   inst.block->register_Solver( bnx );
+   auto bx = static_cast< BranchAndXSolver * >( bnx );
+
+   solve_and_check( bnx , inst , name + ", no cutoff" );
+   const auto nodes = bx->get_evaluated_nodes();
+
+   bnx->set_par( bnx->dbl_par_str2idx( par ) , max ? opt - 1 : opt + 1 );
+   solve_and_check( bnx , inst , name + ", cutoff worse than optimum" );
+   check( bx->get_evaluated_nodes() <= nodes ,
+          name + ": more nodes with the cutoff than without" );
+
+   const double cut = max ? opt + 1 : opt - 1;
+   bnx->set_par( bnx->dbl_par_str2idx( par ) , cut );
+   int status = Solver::kError;
+   try {
+    status = bnx->compute();
+    }
+   catch( std::exception & e ) {
+    check( false , name + ": compute() threw " + e.what() );
+    }
+   const double bound = max ? bnx->get_ub() : bnx->get_lb();
+   std::cout << std::left << std::setw( 40 )
+             << name + ", cutoff better than optimum" << std::right
+             << " status " << status << " bound " << bound << std::endl;
+   check( status == Solver::kCutOff , name + ": status " +
+          std::to_string( status ) + ", not kCutOff" );
+   check( bnx->get_var_value() == none , name + ": a solution beyond the "
+          "cutoff" );
+   check( bound == cut , name + ": the bound is not the cutoff" );
+
+   bnx->set_par( bnx->dbl_par_str2idx( par ) , none );
+   solve_and_check( bnx , inst , name + ", cutoff removed" );
+   destroy( inst );
+   }
+ }
+
+/*--------------------------------------------------------------------------*/
+/// a BlockSolverConfig of a heuristic alone, with no RelaxationSolver to
+/// branch, is refused with std::logic_error, rather than crashing
+
+void test_heuristics_only( void )
+{
+ std::cout << "heuristics only" << std::endl;
+ for( bool max : { false , true } ) {
+  auto inst = make( 13 , max );
+  auto bnx = new_bnx( "InnerBSCfg-heuristic-only.txt" );
+  inst.block->register_Solver( bnx );
+  bool refused = false;
+  try {
+   bnx->compute();
+   }
+  catch( std::logic_error & ) {
+   refused = true;
+   }
+  catch( std::exception & e ) {
+   check( false , std::string( "heuristics only: compute() threw " ) +
+	  e.what() );
+   }
+  check( refused , "heuristics only: not refused" );
+  destroy( inst );
+  }
+ }
+
+/*--------------------------------------------------------------------------*/
+/// a leaf, of which the brancher gives no Change, bounds the region it
+/// closes: its bound, 5e-7 below its value, is that of the solve, under both
+/// bounding protocols
+
+void test_leaf_bound( void )
+{
+ std::cout << "bound of the leaves" << std::endl;
+ for( bool max : { false , true } )
+  for( int protocol : { 0 , 1 } ) {
+   auto inst = make( 13 , max );
+   const double opt = closed_form( inst.data , inst.max );
+   auto bnx = new_bnx( "InnerBSCfg-leaf-below.txt" );
+   set_int( bnx , "intBoundingProtocol" , protocol );
+   set_int( bnx , "intSolveMethod" , BranchAndXSolver::BestFS );
+   bnx->set_par( Solver::dblAbsAcc , 1e-6 );
+   inst.block->register_Solver( bnx );
+   const int status = bnx->compute();
+   const double v = bnx->get_var_value();
+   const double bound = max ? bnx->get_ub() : bnx->get_lb();
+   const double gap = max ? bound - opt : opt - bound;
+   check( status == Solver::kOK , "leaf bound: status " +
+	  std::to_string( status ) );
+   check( std::abs( v - opt ) <= 1e-9 * std::max( 1.0 , std::abs( opt ) ) ,
+	  "leaf bound: wrong value" );
+   check( ( gap >= 4e-7 ) && ( gap <= 2e-6 ) ,
+	  "leaf bound: the bound of the leaves is lost, gap " +
+	  std::to_string( gap ) );
+   destroy( inst );
+   }
+ }
+
+/*--------------------------------------------------------------------------*/
 /// a root whose relaxation is already integer: solved at the root, which
 /// a budget of a single node is enough for
 
@@ -1007,7 +1500,371 @@ void test_integral_root( void )
  }
 
 /*--------------------------------------------------------------------------*/
+/// Every evaluated serial node has one CSV row, including roots and nodes
+/// whose evaluation returns before branching (infeasibility, stop or error);
+/// the root has no move, and each move has at least one arc.
+void test_tree_log( void )
+{
+ std::cout << "per-node CSV log" << std::endl;
+ for( int protocol = 0 ; protocol < 2 ; ++protocol )
+  for( int kind = 0 ; kind < 6 ; ++kind ) {
+   std::ostringstream log;
+   Instance inst;
+   inst.data = random_data( 7 , false );
+   if( kind == 0 )
+    for( auto & d : inst.data )
+     d.b = -2 * d.q * std::ceil( d.l );
+   if( kind == 1 )
+    inst.data[ 2 ].l = 1 , inst.data[ 2 ].u = 0;
+   build( inst );
+   BoxLogFailure::fail_at = kind == 4 ? 1 : 2;
+   auto bnx = new_bnx( kind >= 4   ? "InnerBSCfg-log-failure.txt"
+		       : kind == 3 ? "InnerBSCfg-unresolved.txt"
+				   : "InnerBSCfg.txt" );
+   set_int( bnx , "intBoundingProtocol" , protocol );
+   bnx->set_log( &log );
+   inst.block->register_Solver( bnx );
+   const int status = bnx->compute();
+   const std::string tag = "CSV protocol " + std::to_string( protocol ) +
+			   " case " + std::to_string( kind );
+   if( kind >= 4 )
+    check( status == Solver::kError , tag + ": no injected failure" );
+   else if( kind == 1 )
+    check( status == Solver::kInfeasible , tag + ": not infeasible" );
+   else
+    check( status == Solver::kOK , tag + ": solve failed" );
+   std::istringstream input( log.str() );
+   std::string line;
+   long rows = 0;
+   while( std::getline( input , line ) ) {
+    if( line.empty() || line[ 0 ] < '0' || line[ 0 ] > '9' )
+     continue;
+    check( std::count( line.begin() , line.end() , ',' ) == 12 ,
+	   tag + ": wrong CSV column count" );
+    std::vector< std::string > field;
+    std::istringstream cells( line );
+    for( std::string c ; std::getline( cells , c , ',' ) ; )
+     field.push_back( c );
+    if( field.size() != 13 )
+     continue;
+    const long moves = std::stol( field[ 10 ] );
+    const long arcs = std::stol( field[ 11 ] );
+    check( arcs >= moves && ( moves > 0 || arcs == 0 ) ,
+	   tag + ": a move without arcs" );
+    if( rows++ == 0 ) {
+     check( field[ 1 ] == "0" && field[ 2 ] == "-1" && field[ 3 ] == "0" ,
+	    tag + ": first row is not the root" );
+     check( moves == 0 , tag + ": the root has a move" );
+     if( kind == 1 )
+      check( field[ 9 ] == "1" , tag + ": infeasible root not marked" );
+     }
+    }
+   const auto evaluated =
+     dynamic_cast< BranchAndXSolver * >( bnx )->get_evaluated_nodes();
+   check( rows > 0 && rows == evaluated ,
+	  tag + ": CSV rows differ from evaluated nodes" );
+   if( kind == 0 || kind == 1 || kind == 4 )
+    check( rows == 1 , tag + ": expected only the root" );
+   if( kind == 5 )
+    check( rows == 2 , tag + ": failing child not logged" );
+   check( log.str().find( "[BranchAndXSolver] nodes_evaluated=" +
+			  std::to_string( evaluated ) ) != std::string::npos ,
+	  tag + ": missing summary" );
+   destroy( inst );
+   }
+ }
+
+/*--------------------------------------------------------------------------*/
 /// a node budget and a time budget that stop the enumeration
+
+void test_bad_certificates()
+{
+ for( int mode : { 0 , 1 , 2 } )
+  for( bool max : { false , true } )
+   for( int protocol : { 0 , 1 } )
+    for( int threads : { 1 , 2 } ) {
+     Instance inst;
+     inst.max = max;
+     inst.data = { { 0.0 , 2.0 , max ? -1.0 : 1.0 , 0.0 } };
+     build( inst );
+     BoxBadCertificate::mode = mode;
+     auto bnx = new_bnx( "InnerBSCfg-bad-certificate.txt" );
+     set_int( bnx , "intBoundingProtocol" , protocol );
+     set_int( bnx , "intMaxThread" , threads );
+     inst.block->register_Solver( bnx );
+     check(
+       bnx->compute() == Solver::kError ,
+       "certificate: NaN/infinite/contradictory bound falsely fenced node" );
+     check( ! bnx->has_var_solution() ,
+	    "certificate: invalid result was published as an incumbent" );
+     destroy( inst );
+     }
+ }
+
+void test_bound_only_partial_results()
+{
+ for( int first : std::vector< int >{ Solver::kStopTime , Solver::kStopIter ,
+				      Solver::kLowPrecision , Solver::kCutOff ,
+				      Solver::kError - 1 } )
+  for( int second : std::vector< int >{ Solver::kStopTime , Solver::kStopIter ,
+					Solver::kLowPrecision ,
+					Solver::kCutOff ,
+					Solver::kError - 1 } )
+   for( int threads : { 1 , 2 } ) {
+ BoxConstantPartial::result = first;
+ BoxStrongPartial::result = second;
+ Instance inst;inst.data={{0.0,2.0,1.0,-1.0}};build(inst);
+ auto bnx=new_bnx("InnerBSCfg-parallel-partial.txt");
+ set_int(bnx,"intBoundingProtocol",1);
+ set_int(bnx,"intThreadForDifferentSolvers",threads);
+ inst.block->register_Solver(bnx);
+ // These bound-only mocks have no solution for branching. Keep the first
+ // unresolved status without assigning priority to the second solver.
+ const int expected = first == Solver::kCutOff ? Solver::kLowPrecision : first;
+ check(bnx->compute()==expected,"bound-only result: first status was lost");
+ check(std::abs(bnx->get_lb()+0.25)<1e-12 && bnx->get_ub()==0,
+       "parallel reduction: later partial bound/incumbent discarded");
+ destroy(inst);
+ }
+ BoxConstantPartial::result = BoxStrongPartial::result = Solver::kStopTime;
+}
+
+void test_large_finite_incumbent()
+{
+ for( bool max : { false , true } ) {
+  Instance inst;
+  inst.max = max;
+  const double expected = max ? -1e201 : 1e201;
+  inst.data = { { 1 , 1 , expected , 0 } };
+  build( inst );
+  auto bnx = new_bnx();
+  inst.block->register_Solver( bnx );
+  check( bnx->compute() == Solver::kOK ,
+	 "large finite objective: solve failed" );
+  check( bnx->has_var_solution() ,
+	 "large finite objective: incumbent discarded" );
+  check( std::abs( bnx->get_var_value() / expected - 1 ) < 1e-12 ,
+	 "large finite objective: incorrect incumbent" );
+  destroy( inst );
+  }
+ }
+
+
+void test_numeric_closure_bound()
+{
+ for(bool max:{false,true}) for(int protocol:{0,1}) for(int threads:{1,2}) {
+  Instance inst;inst.max=max;inst.data={{0.0,2.0,max?-1.0:1.0,0.0}};build(inst);
+  auto bnx=new_bnx("InnerBSCfg-near-bound.txt");
+  set_int(bnx,"intBoundingProtocol",protocol);set_int(bnx,"intMaxThread",threads);
+  set_int(bnx,"intSolveMethod",BranchAndXSolver::BestFS);bnx->set_par(Solver::dblAbsAcc,1e-6);
+  inst.block->register_Solver(bnx);
+  for(int repeat=0;repeat<2;++repeat) {
+   check(bnx->compute()==Solver::kOK,"numeric closure: failed");
+   check(std::abs(bnx->get_lb()-(max?0:-5e-7))<1e-12 &&
+         std::abs(bnx->get_ub()-(max?5e-7:0))<1e-12,
+         "numeric closure: calculated certificate replaced by incumbent");
+  }
+  destroy(inst);
+ }
+}
+
+void test_partial_results()
+{
+ for( int status : { Solver::kStopIter , Solver::kStopTime ,
+		     Solver::kLowPrecision , Solver::kCutOff } )
+  for( bool max : { false , true } )
+   for( int protocol : { 0 , 1 } )
+    for( int retain : { 0 , 1 } )
+     for( int threads : { 1 , 2 } ) {
+      Instance inst;
+      inst.max = max;
+      inst.data = { { 0.0 , 2.0 , max ? -1.0 : 1.0 , max ? 1.0 : -1.0 } };
+      build( inst );
+      BoxPartial::result = status;
+      BoxPartial::stop = true;
+      BoxPartial::n_certified = 0;
+      auto bnx = new_bnx( "InnerBSCfg-partial.txt" );
+      set_int( bnx , "intBoundingProtocol" , protocol );
+      set_int( bnx , "intReoptimize" , retain );
+      set_int( bnx , "intMaxThread" , threads );
+      inst.block->register_Solver( bnx );
+      solve_and_check( bnx , inst , "usable partial result" );
+      check( BoxPartial::n_certified > 0 ,
+	     "partial result: no advanced inner computation certified" );
+      BoxPartial::stop = false;
+      solve_and_check( bnx , inst , "usable partial result, unchanged solve" );
+      destroy( inst );
+      }
+ }
+
+void test_partial_status_range()
+{
+ for( int status :
+      std::vector< int >{ Solver::kOK , Solver::kStopIter , Solver::kStopTime ,
+			  Solver::kCutOff , Solver::kError - 1 ,
+			  Solver::kError ,
+			  Solver::kBlockLocked , Solver::kLowPrecision } )
+  for( bool max : { false , true } )
+   for( int protocol : { 0 , 1 } )
+    for( int retain : { 0 , 1 } ) {
+     Instance inst;
+     inst.max = max;
+     inst.data = { { 0.0 , 2.0 , max ? -1.0 : 1.0 , max ? 1.0 : -1.0 } };
+     build( inst );
+     BoxPartial::result = status;
+     BoxPartial::stop = true;
+     BoxPartial::certify_partial = false;
+     BoxPartial::n_branch = 0;
+     auto bnx = new_bnx( "InnerBSCfg-partial.txt" );
+     set_int( bnx , "intBoundingProtocol" , protocol );
+     set_int( bnx , "intReoptimize" , retain );
+     inst.block->register_Solver( bnx );
+     if( status >= Solver::kOK && status < Solver::kError ) {
+      solve_and_check( bnx , inst , "status in [kOK, kError)" );
+      check( BoxPartial::n_branch > 0 ,
+	     "status in [kOK, kError): no branching" );
+      }
+     else {
+      check( bnx->compute() == status , "status outside range: was ignored" );
+      check( BoxPartial::n_branch == 0 ,
+	     "status outside range: branch() called" );
+      if( status == Solver::kLowPrecision )
+       check( bnx->has_var_solution() && std::isfinite( bnx->get_lb() ) &&
+		std::isfinite( bnx->get_ub() ) ,
+	      "kLowPrecision: valid values were discarded" );
+      else
+       check( ! bnx->has_var_solution() ,
+	      "error result: incumbent published" );
+      }
+     BoxPartial::certify_partial = true;
+     solve_and_check( bnx , inst , "status range, repeat or resume" );
+     destroy( inst );
+     }
+ }
+
+void test_missing_partial_bound()
+{
+ for( int status : std::vector< int >{ Solver::kStopIter , Solver::kStopTime ,
+				       Solver::kLowPrecision ,
+				       Solver::kCutOff ,
+				       Solver::kError - 1 } )
+  for( bool max : { false , true } )
+   for( int protocol : { 0 , 1 } )
+    for( int retain : { 0 , 1 } ) {
+     Instance inst;
+     inst.max = max;
+     inst.data = { { 0.0 , 2.0 , max ? -1.0 : 1.0 , max ? 1.0 : -1.0 } };
+     build( inst );
+     BoxPartial::result = status;
+     BoxPartial::stop = true;
+     BoxPartial::bound_available = false;
+     auto bnx = new_bnx( "InnerBSCfg-partial.txt" );
+     set_int( bnx , "intBoundingProtocol" , protocol );
+     set_int( bnx , "intReoptimize" , retain );
+     inst.block->register_Solver( bnx );
+     const int expected =
+       status == Solver::kCutOff ? Solver::kLowPrecision : status;
+     check( bnx->compute() == expected ,
+	    "partial without a bound: falsely reported a completed search" );
+     check( bnx->has_var_solution() ,
+	    "partial without a bound: incumbent lost" );
+     check( max ? bnx->get_ub() == INF : bnx->get_lb() == -INF ,
+	    "partial without a bound: falsely claimed a finite certificate" );
+     BoxPartial::bound_available = true;
+     solve_and_check( bnx , inst , "partial without a bound, resume" );
+     destroy( inst );
+     }
+ }
+
+void test_partial_child_without_solution()
+{
+ for( bool max : { false , true } )
+  for( int protocol : { 0 , 1 } )
+   for( int retain : { 0 , 1 } ) {
+    Instance inst;
+    inst.max = max;
+    inst.data = { { 0.0 , 2.0 , max ? -1.0 : 1.0 , max ? 1.0 : -1.0 } };
+    build( inst );
+    BoxPartial::result = Solver::kStopIter;
+    BoxPartial::stop = true;
+    BoxPartial::root_only = true;
+    auto bnx = new_bnx( "InnerBSCfg-partial.txt" );
+    set_int( bnx , "intBoundingProtocol" , protocol );
+    set_int( bnx , "intReoptimize" , retain );
+    inst.block->register_Solver( bnx );
+    solve_and_check_stop( bnx , inst , Solver::kStopIter ,
+			  "partial child without a branching solution" );
+    BoxPartial::root_only = false;
+    solve_and_check( bnx , inst , "partial child, resume" );
+    destroy( inst );
+    }
+ }
+
+void test_mixed_partial_results()
+{
+ class ReorderedSolver : public BranchAndXSolver
+ {
+  public:
+  void reverse_relaxations() {
+   std::reverse( f_RelaxationSolvers.begin() , f_RelaxationSolvers.end() );
+   }
+  };
+ // Exercise both raw recoverable statuses and wrappers that normalize an
+ // advanced inner result to kOK. In particular, do not hide the parallel
+ // reduction's range checks behind BoxPartial::certify_partial.
+ for( int status : std::vector< int >{ Solver::kStopIter , Solver::kStopTime ,
+				       Solver::kLowPrecision ,
+				       Solver::kCutOff ,
+				       Solver::kError - 1 } )
+  for( bool certified : { false , true } )
+   for( int protocol : { 0 , 1 } )
+    for( int threads : { 1 , 2 } )
+     for( bool reverse : { false , true } ) {
+      Instance inst;
+      inst.data = { { 0.0 , 2.0 , 1.0 , -1.0 } };
+      build( inst );
+      BoxConstantPartial::result = Solver::kStopTime;
+      BoxStrongPartial::result = Solver::kLowPrecision;
+      BoxPartial::result = status;
+      BoxPartial::stop = true;
+      BoxPartial::certify_partial = certified;
+      BoxPartial::n_branch = 0;
+      auto bnx = new ReorderedSolver;
+      bnx->set_par(
+	bnx->str_par_str2idx( "strNameOfBlockSolverConfigurationFile" ) ,
+	"InnerBSCfg-mixed-partial.txt" );
+      set_int( bnx , "intThreadForDifferentSolvers" , threads );
+      set_int( bnx , "intBoundingProtocol" , protocol );
+      inst.block->register_Solver( bnx );
+      if( reverse )
+       bnx->reverse_relaxations();
+      const std::string tag = "mixed partial status " +
+			      std::to_string( status ) +
+			      ( certified ? ", normalized" : ", raw" ) +
+			      ( protocol ? ", lazy" : ", eager" ) +
+			      ", threads=" + std::to_string( threads ) +
+			      ( reverse ? ", reversed" : ", original" );
+      if( certified || status != Solver::kLowPrecision ) {
+       solve_and_check( bnx , inst , tag );
+       check( bnx->get_evaluated_nodes() > 1 && BoxPartial::n_branch > 0 ,
+	      tag + ": no children evaluated or branching performed" );
+       }
+      else {
+       // Every solver is unresolved. The first status is reported, and the
+       // finite values remain available without branching on kLowPrecision.
+       solve_and_check_stop(
+	 bnx , inst , reverse ? Solver::kLowPrecision : Solver::kStopTime ,
+	 tag );
+       check( BoxPartial::n_branch == 0 ,
+	      tag + ": branched on kLowPrecision" );
+       check( std::abs( bnx->get_lb() + 0.25 ) < tol && bnx->get_ub() == 0 ,
+	      tag + ": partial bound or incumbent discarded" );
+       }
+      destroy( inst );
+      }
+ BoxConstantPartial::result = BoxStrongPartial::result = Solver::kStopTime;
+ BoxPartial::certify_partial = true;
+ }
 
 void test_limits( void )
 {
@@ -1044,6 +1901,38 @@ void test_limits( void )
  }
 
 /*--------------------------------------------------------------------------*/
+/// a parallel exploration of a Block that gives no copy of itself
+
+void test_parallel_no_copy( void )
+{
+ std::cout << "parallel exploration without a copy of the Block" << std::endl;
+ auto inst = make( 7 , false );
+ auto bnx = new_bnx();
+ set_int( bnx , "intSolveMethod" , BranchAndXSolver::DFS );
+ set_int( bnx , "intMaxThread" , 2 );
+ inst.block->register_Solver( bnx );
+ bool refused = false;
+ try {
+  bnx->compute();
+  }
+ catch( std::invalid_argument & ) {
+  refused = true;
+  }
+ check( refused , "a parallel exploration with no copy of the Block" );
+ bool unlocked = false;
+ std::thread probe( [ & ] {
+  unlocked = bnx->try_lock();
+  if( unlocked )
+   bnx->unlock();
+  } );
+ probe.join();
+ check( unlocked , "no-copy exception: Solver left locked" );
+ set_int( bnx , "intMaxThread" , 1 );
+ solve_and_check( bnx , inst , "serial solve after no-copy exception" );
+ destroy( inst );
+ }
+
+/*--------------------------------------------------------------------------*/
 /// the parameters: names, defaults, ComputeConfig, invalid values
 
 void test_parameters( void )
@@ -1061,12 +1950,23 @@ void test_parameters( void )
         "string parameter name round trip" );
  check( n_int == BranchAndXSolver::intLastBXSPar ,
         "number of int parameters" );
+ const int vi = BranchAndXSolver::vintPBeFSRace;
+ const int vs = BranchAndXSolver::vstrWorkerBlockSolverConfigurationFile;
+ check( bnx->vint_par_str2idx( bnx->vint_par_idx2str( vi ) ) == vi ,
+        "vector-of-int parameter name round trip" );
+ check( bnx->vstr_par_str2idx( bnx->vstr_par_idx2str( vs ) ) == vs ,
+        "vector-of-string parameter name round trip" );
+ check( ( bnx->get_num_vint_par() == BranchAndXSolver::vintLastBXSPar ) &&
+        ( bnx->get_num_vstr_par() == BranchAndXSolver::vstrLastBXSPar ) ,
+        "number of vector parameters" );
 
  // the defaults
  check( bnx->get_dflt_int_par( BranchAndXSolver::intSolveMethod ) ==
         BranchAndXSolver::BestFS , "default intSolveMethod" );
  check( bnx->get_dflt_int_par( BranchAndXSolver::intMaxNodes ) == INT_MAX ,
         "default intMaxNodes" );
+ check( bnx->get_dflt_int_par( BranchAndXSolver::intTreeExplorer ) ==
+        BranchAndXSolver::OwnExplorer , "default intTreeExplorer" );
 
  // a ComputeConfig sets them by name, the double ones included
  ComputeConfig cc;
@@ -1078,6 +1978,10 @@ void test_parameters( void )
  cc.dbl_pars.push_back( { "dblAbsAcc" , 1e-7 } );
  cc.str_pars.push_back( { "strNameOfBlockSolverConfigurationFile" ,
                           "InnerBSCfg-rounding.txt" } );
+ cc.vint_pars.push_back( { "vintPBeFSRace" , { BranchAndXSolver::DFS ,
+                                              BranchAndXSolver::BestFS } } );
+ cc.vstr_pars.push_back( { "vstrWorkerBlockSolverConfigurationFile" ,
+                           { "" , "InnerBSCfg.txt" } } );
  try {
   bnx->set_ComputeConfig( & cc );
   }
@@ -1094,6 +1998,12 @@ void test_parameters( void )
  check( get_dbl( bnx , "dblAbsAcc" ) == 1e-7 , "dblAbsAcc by name" );
  check( get_str( bnx , "strNameOfBlockSolverConfigurationFile" ) ==
         "InnerBSCfg-rounding.txt" , "the BlockSolverConfig file by name" );
+ check( bnx->get_vint_par( vi ) == std::vector< int >{
+         BranchAndXSolver::DFS , BranchAndXSolver::BestFS } ,
+        "vintPBeFSRace by name" );
+ check( bnx->get_vstr_par( vs ) == std::vector< std::string >{
+         "" , "InnerBSCfg.txt" } ,
+        "vstrWorkerBlockSolverConfigurationFile by name" );
 
  // intMaxNodes <= 0 means no limit
  set_int( bnx , "intMaxNodes" , -3 );
@@ -1125,6 +2035,22 @@ void test_parameters( void )
   thrown = true;
   }
  check( thrown , "a missing BlockSolverConfig file accepted" );
+ thrown = false;
+ try {
+  bnx->set_par( vs , std::vector< std::string >{ "no-such-file.txt" } );
+  }
+ catch( std::invalid_argument & ) {
+  thrown = true;
+  }
+ check( thrown , "a missing BlockSolverConfig file of a worker accepted" );
+ thrown = false;
+ try {
+  bnx->set_par( vi , std::vector< int >{ BranchAndXSolver::DFS , 9 } );
+  }
+ catch( std::invalid_argument & ) {
+  thrown = true;
+  }
+ check( thrown , "a racer with strategy 9 accepted" );
 
  // the factory reset brings every parameter back to its default, the name
  // of the BlockSolverConfig file (empty) included
@@ -1139,6 +2065,8 @@ void test_parameters( void )
  check( get_dbl( bnx , "dblMaxTime" ) == INF , "dblMaxTime after the reset"
         );
  check( bnx->get_str_par( s ).empty() , "the file name after the reset" );
+ check( bnx->get_vint_par( vi ).empty() && bnx->get_vstr_par( vs ).empty() ,
+        "the vector parameters after the reset" );
 
  // a new BlockSolverConfig on an attached Solver replaces the inner Solver;
  // the name is given as a temporary, i.e., to the rvalue version
@@ -1260,6 +2188,142 @@ void test_integrality_change( void )
         "a Variable becoming continuous has kept the retained tree" );
  }
 
+void test_cutoff_without_incumbent()
+{
+ for( int protocol : { 0 , 1 } )
+  for( int threads : { 1 , 2 } ) {
+   Instance inst;
+   inst.data = { { 0 , 2 , 1 , -1 } };
+   build( inst );
+   BoxConstantPartial::provide_solution = false;
+   BoxConstantPartial::result = BoxStrongPartial::result = Solver::kCutOff;
+   auto bnx = new_bnx( "InnerBSCfg-parallel-partial.txt" );
+   set_int( bnx , "intBoundingProtocol" , protocol );
+   set_int( bnx , "intThreadForDifferentSolvers" , threads );
+   inst.block->register_Solver( bnx );
+   check( bnx->compute() == Solver::kLowPrecision ,
+	  "cutoff without incumbent: root falsely fenced" );
+   check( ! bnx->has_var_solution() && bnx->get_ub() == INF &&
+	    std::abs( bnx->get_lb() + 0.25 ) < tol ,
+	  "cutoff without incumbent: bound or absence of solution lost" );
+   destroy( inst );
+   }
+ BoxConstantPartial::provide_solution = true;
+ BoxConstantPartial::result = BoxStrongPartial::result = Solver::kStopTime;
+ }
+
+void test_inner_time_budget()
+{
+ class InspectableSolver : public BranchAndXSolver
+ {
+  public:
+  Solver * inner() { return( f_RelaxationSolvers.front().second ); }
+  };
+ for( double own : { 60.0 , 0.01 } ) {
+  Instance inst;
+  inst.data = { { 1 , 1 , 1 , 0 } };
+  build( inst );
+  auto bnx = new InspectableSolver;
+  bnx->set_par(
+    bnx->str_par_str2idx( "strNameOfBlockSolverConfigurationFile" ) ,
+    "InnerBSCfg-time-probe.txt" );
+  bnx->set_par( Solver::dblMaxTime , 30.0 );
+  inst.block->register_Solver( bnx );
+  bnx->inner()->set_par( Solver::dblMaxTime , own );
+  BoxTimeProbe::observed = -1;
+  check( bnx->compute() == Solver::kOK , "time budget: solve failed" );
+  check( BoxTimeProbe::observed > 0 &&
+	   BoxTimeProbe::observed <= std::min( own , 30.0 ) ,
+	 "time budget: inner solver received too much time" );
+  check( bnx->inner()->get_dbl_par( Solver::dblMaxTime ) == own ,
+	 "time budget: inner limit not restored" );
+  destroy( inst );
+  }
+
+ Instance inst;
+ inst.data = { { 0 , 2 , 1 , -1 } };
+ build( inst );
+ auto bnx = new InspectableSolver;
+ bnx->set_par( bnx->str_par_str2idx( "strNameOfBlockSolverConfigurationFile" ) ,
+	       "InnerBSCfg-time-probe.txt" );
+ bnx->set_par( Solver::dblMaxTime , 30.0 );
+ inst.block->register_Solver( bnx );
+ BoxPartial::stop = true;
+ BoxPartial::result = Solver::kLowPrecision;
+ BoxPartial::certify_partial = false;
+ check( bnx->compute() == Solver::kLowPrecision ,
+	"time budget: missing warm state" );
+ const int before_calls = BoxTimeProbe::calls;
+ const int before_queries = BoxTimeProbe::queries;
+ BoxPartial::n_branch = 0;
+ BoxPartial::certify_partial = true;
+ bnx->set_par( Solver::dblMaxTime , 0.0 );
+ check( bnx->compute() == Solver::kStopTime ,
+	"time budget: expired limit ignored" );
+ check( BoxTimeProbe::calls == before_calls &&
+	  BoxTimeProbe::queries == before_queries && BoxPartial::n_branch == 0 ,
+	"time budget: stale inner results used after skipping compute" );
+ check( bnx->get_lb() == -INF && bnx->get_ub() == INF ,
+	"time budget: skipped fresh root published a stale certificate" );
+ bnx->set_par( Solver::dblMaxTime , 30.0 );
+ solve_and_check( bnx , inst , "resume after exhausted time budget" );
+ destroy( inst );
+ }
+
+// A recursive mutex must be probed from another thread to detect a leaked lock.
+void test_compute_unlock()
+{
+ class InspectableSolver : public BranchAndXSolver
+ {
+  public:
+  void set_state( int state ) { f_state = state; }
+  int state() const { return( f_state ); }
+  };
+ Instance inst;
+ inst.data = { { 0.0 , 2.0 , 1.0 , -1.0 } };
+ build( inst );
+ InspectableSolver bnx;
+ inst.block->register_Solver( &bnx );
+ const auto check_unlocked = [ & ]( const std::string & name ) {
+  bool acquired = false;
+  std::thread probe( [ & ] {
+   acquired = bnx.try_lock();
+   if( acquired )
+    bnx.unlock();
+   } );
+  probe.join();
+  check( acquired , name );
+  };
+
+ bnx.set_state( Solver::kStillRunning );
+ check( bnx.compute() == Solver::kError ,
+	"recursive compute: expected kError" );
+ check_unlocked( "recursive compute: Solver left locked" );
+
+ // No inner configuration: worker creation throws before allocating a tree.
+ bnx.set_state( Solver::kUnEval );
+ set_int( &bnx , "intSolveMethod" , BranchAndXSolver::DFS );
+ set_int( &bnx , "intMaxThread" , 2 );
+ bool threw = false;
+ try {
+  bnx.compute();
+  }
+ catch( const std::logic_error & ) {
+  threw = true;
+  }
+ check( threw , "worker configuration: expected exception" );
+ check( bnx.state() == Solver::kError , "exception: state is not kError" );
+ check_unlocked( "exception: Solver left locked" );
+
+ set_int( &bnx , "intMaxThread" , 1 );
+ bnx.set_par( bnx.str_par_str2idx( "strNameOfBlockSolverConfigurationFile" ) ,
+	      "InnerBSCfg.txt" );
+ check( bnx.compute() == Solver::kOK , "compute after exception: failed" );
+ check_unlocked( "successful compute: Solver left locked" );
+ inst.block->unregister_Solver( &bnx );
+ destroy( inst );
+ }
+
 }  // namespace
 
 /*--------------------------------------------------------------------------*/
@@ -1269,10 +2333,39 @@ void test_integrality_change( void )
 int main( void )
 {
  const std::vector< void ( * )( void ) > cases = {
-  test_closed_form , test_strategies , test_maximization ,
-  test_best_estimate , test_unresolved , test_heuristic , test_infeasible ,
-  test_integral_root , test_limits , test_parameters , test_detach_reattach ,
-  test_objective_change , test_integrality_change };
+  test_closed_form ,
+  test_strategies ,
+  test_tree_explorer ,
+  test_maximization ,
+  test_best_estimate ,
+  test_usable_partial_results ,
+  test_heuristic ,
+  test_race ,
+  test_cutoff ,
+  test_infeasible ,
+  test_integral_root ,
+  test_heuristics_only ,
+  test_leaf_bound ,
+  test_tree_log ,
+  test_limits ,
+  test_parameters ,
+  test_detach_reattach ,
+  test_objective_change ,
+  test_integrality_change ,
+  test_compute_unlock ,
+  test_parallel_no_copy ,
+  test_cutoff_without_incumbent ,
+  test_inner_time_budget ,
+  test_bad_certificates ,
+  test_bound_only_partial_results ,
+  test_numeric_closure_bound ,
+  test_partial_results ,
+  test_partial_status_range ,
+  test_missing_partial_bound ,
+  test_partial_child_without_solution ,
+  test_mixed_partial_results ,
+  test_large_finite_incumbent
+  };
 
  for( auto c : cases ) {
   try {

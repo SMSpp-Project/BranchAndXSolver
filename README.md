@@ -26,7 +26,8 @@ The module provides `BranchAndXSolver`, the enumerative :Solver itself:
 depth-first, breadth-first, best-first or best-estimate exploration (the
 estimates of the children being given by the RelaxationSolver, say by its
 pseudocosts), cut separation, reoptimization of the enumeration tree,
-parallel exploration, and an inner Solver provided either directly or
+parallel exploration (also by the branch-and-bound of PBeFS, whose scheme
+is named by a parameter), and an inner Solver provided either directly or
 through a BlockSolverConfig. See the class documentation for the full list
 of algorithmic parameters.
 
@@ -47,6 +48,13 @@ SMS++ lists. What follows is about building it yourself.
 
 - The [SMS++ core library](https://gitlab.com/smspp/smspp) and its
   requirements.
+- The headers of [PBeFS](https://github.com/dmeoli/PBeFS) and of
+  [ADS](https://github.com/dmeoli/ADS), on which its parallel searches run:
+  CMake downloads their sources, without building them, at the commit of
+  PBeFS that `BXS_PBEFS_COMMIT` gives and at the commit of ADS that PBeFS
+  pins, unless `FETCHCONTENT_SOURCE_DIR_PBEFS` and
+  `FETCHCONTENT_SOURCE_DIR_ADS` give their sources or installations; the
+  makefiles find them at `PBeFS_ROOT` and `ADS_ROOT`.
 
 ### Build and install with CMake
 
@@ -101,7 +109,7 @@ it should only be necessary to create the `../extlib/makefile-paths` out of the
 `extlib/makefile-default-paths-*` for your OS `*` and edit the relevant bits
 (commenting out all the rest).
 
-Check the [SMS++ installation wiki](https://gitlab.com/smspp/smspp-project/-/wikis/Customize-the-configuration#location-of-required-libraries)
+Check the [SMS++ installation wiki](https://gitlab.com/smspp/smspp-project/-/wikis/Customize-the-configuration#location-of-external-libraries)
 for further details.
 
 ## Getting help

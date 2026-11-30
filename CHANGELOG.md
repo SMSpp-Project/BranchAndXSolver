@@ -9,6 +9,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- the new event `eEveryNode` of `BranchAndXSolver` is called by the serial
+  exploration at each node evaluated, branched, or closed when extracted, and
+  `get_node_step()` gives its id, father, depth, relaxation bound, the
+  incumbent, the `Change` that makes it from its father and its status
+  (open, branched, pruned by the bound, fathomed by an empty relaxation,
+  closed by an incumbent of its own, set aside), so that the tree can be
+  followed node by node; nothing is done when no handler is set
+
+- the per-node CSV log of the serial explorations ends with the columns
+  `moves`, `moveChanges` and `moveTime`: the moves of the inner Solver
+  between two nodes since the previous line, the arcs of their paths and
+  their time, so that the log tells the time of the moves from that of the
+  evaluations; `moveBetweenNodes()` returns the length of the path
+
+- the parameters `intPBeFSSpawnDepth` and `intPBeFSBudget`, the spawn depth
+  of the schemes `depthbounded` and `ordered` of PBeFS and the backtracks
+  after which the scheme `budget` spawns tasks, whose defaults (those of
+  PBeFS) leave most of the workers idle on more than 4 of them
+
+- the parameter `intPBeFSSplitShared`, by which the workers of the scheme
+  `selfsplit` of PBeFS share their incumbent
+
+- `dblUpCutOff` (`dblLwCutOff` when maximizing) is the incumbent that the
+  exploration starts from, so that the nodes are pruned against it, and a
+  solve with no solution better than it ends in `kCutOff`
+
+- the race of PBeFS before its scheme, by `vintPBeFSRace` (the strategy of
+  each racer) and `intPBeFSRaceNodes`, and
+  `vstrWorkerBlockSolverConfigurationFile`, the BlockSolverConfig of each
+  worker of the parallel explorations but the first, so that the racers
+  (and the workers) may have differently configured inner Solver
+
 - `intReoptimize` 2: a re-solve bounds each node of the frontier of the
   retained tree again by shifting its bound to the new data
   (`RelaxationSolver::shifted_bound()`, with the certificates the nodes
@@ -21,12 +53,111 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- the default of `strPBeFSScheme` is `stealing`, where it was `shared`: on
+  the knapsacks, whose nodes are cheap and whose moves along the tree
+  dominate, each worker keeping to its own subtree was about three times as
+  fast on 16 workers; a problem with costly nodes, as the generalized
+  assignment, may still name `shared`
+
+- with the lazy bounding protocol, a node extracted from the open set whose
+  inherited bound cannot improve the incumbent is fenced, or pruned, without
+  the solvers descending into it and climbing back
+
+- the makefiles give the shared library of the module by default, a DLL on
+  Windows, as CMake does, and its objects with `SMSppSTATIC` [see
+  `lib/makefile-shared` of SMS++]
+
+- the library is kept in whoever links it by a source that calls its
+  `SMSpp_force_load_` function, the tests and the tools take the static
+  libraries whole by the `WHOLE_ARCHIVE` feature of CMake and copy the DLLs
+  next to them only where there are any, and the installed run-time path is
+  the one of `smspp_install_rpath()`, with no test on the system or on the
+  compiler [see `SMSppModule.cmake` of SMS++]; CMake 3.24 or later is needed
+
+- inner relaxation statuses in `[kOK, kError)` can drive branching, including
+  time, iteration and cutoff stops and custom recoverable statuses; an early
+  stop also requires a finite node bound and an available relaxation solution
+
+- `kLowPrecision`, which lies outside that interval, contributes valid bounds
+  and incumbents without authorizing branching; unpruned nodes without usable
+  branching information remain unresolved, and their first recorded status
+  is reported without assigning priorities (an unresolved cutoff becomes
+  `kLowPrecision`)
+
+### Fixed
+
+- a leaf of the exploration, of which the brancher gives no Change, bounds
+  the region it closes: its bound joins those of the fenced nodes, in the
+  serial exploration, in the ramp-up and in the workers of the parallel
+  depth-first one, where it was dropped, so that a bound below the incumbent
+  within the tolerances did not reach `get_lb()` (`get_ub()`)
+
+- a `BlockSolverConfig` of heuristics only, with no `RelaxationSolver` to
+  branch, is refused with `std::logic_error`, as the documentation asks,
+  where `compute()` went on and dereferenced the missing brancher
+
+- the exploration of PBeFS gives its incumbent to the GlobalInformation
+  [see `GlobalInformation::str_Incumbent`] as it improves, where it stayed at
+  the cutoff, so that the inner Solver that read it (e.g., to fix by reduced
+  costs) see it as in the own tree, and it counts its evaluations in
+  `get_evaluated_nodes()`, which gave 0
+
+- reject `NaN` relaxation bounds, non-finite true solution values and
+  contradictory certificates before updating the incumbent; construct a
+  replacement `Solution` before deleting the previous one, using the same
+  validation in serial and parallel evaluation
+
+- preserve computed bounds when pruning within tolerance and when repeating
+  an unchanged completed solve, and retain the bounds and feasible solutions
+  supplied by interrupted relaxations
+
+- a cutoff prunes a node only when its bound proves that it cannot improve
+  the incumbent, rather than treating every `kCutOff` as a pruning certificate;
+  an unpruned node without usable branching information keeps its bound and
+  is set aside, including when there is no incumbent
+
+- release the Solver with RAII on normal returns, early errors and exceptions;
+  failed explorations leave its state at `kError` while propagating the
+  exception
+
+- restore the parent state before a recursive worker returns an error or a
+  deeper resource-limit stop, and delete the branching Changes left unexplored
+
+- write one CSV row per evaluated serial node, including an eager root and
+  failed evaluations, without counting lazy nodes pruned before evaluation
+
+- delete an eagerly evaluated child that fails before it is linked into the
+  tree, releasing its undo Change without double-deleting its branching Change
+
+- the workers of the parallel exploration no longer share the Block: their
+  inner Solver were all attached to it, and a relaxation that applies the
+  branching to the Block (say, `LagrangianDualRelaxationSolver` fixing the
+  variables of its sub-Blocks) made each worker see the fixings of the
+  others; the first worker now drives the inner Solver of the Block, each of
+  the others an identical copy of the Block (`get_R3_Block()`) with its own
+  inner Solver, a Block that gives no copy is refused with an exception, and
+  a worker that stops leaves its Solver at the root of its subtree
+
+- `dblMaxTime` bounds the whole solve: it was only checked between the nodes,
+  and a long `compute()` of an inner Solver ran past it; each one now has the
+  `dblMaxTime` of its own or the time left, whichever is smaller, a node that
+  it leaves unsolved is set aside with the bound the Solver gives, and the
+  solve ends with `kStopTime`
+
+## [0.4.0] - 2026-11-16
+
+### Changed
+
 - `BranchAndXSolver::concerned_by()` is what any of its inner Solver
   reads (all the kinds before they are created), and `add_Modification()`
   passes a Modification only to the inner Solver that read its kind, as the
   Block does with the Solver registered to it
 
 ### Fixed
+
+- the installed module `smspp.branchandxsolver` could not be imported, since
+  its package gave the interface of the module the target of the library by
+  its name in the build tree, which an installed package does not have
 
 - `BranchAndXSolver.h` compiles without warnings under `-Wall`: the
   constructor initializes the members in the order they are declared
@@ -54,6 +185,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `BranchEstimator` (`BranchingRule.h` of SMS++), and the bound of the
   parent otherwise, and never better than the bound of the node, which
   still prunes it
+
+- the parameter `intTreeExplorer`, by which the tree is explored by the
+  branch-and-bound of PBeFS instead of the explorations of the
+  BranchAndXSolver, on `intMaxThread` workers and by the scheme of PBeFS
+  that `strPBeFSScheme` names (`"shared"` by default), which is given to
+  PBeFS as it is, with the same strategies (`BestEstimate` included),
+  bounding protocols, tolerances and budgets; each worker moves its own
+  inner Solver along the Changes of the path of a node and evaluates it
+  against the incumbent that PBeFS gives it, so that the outcome is that of
+  the scheme, also when the scheme makes it the same at every run; only the
+  headers of PBeFS and of ADS, on which its parallel searches run, are
+  used, so the library links neither and whoever finds it needs neither:
+  `cmake/PBeFS.cmake` downloads, and does not build, the sources of the
+  commit of PBeFS and of the commit of ADS that it pins, unless
+  `FETCHCONTENT_SOURCE_DIR_PBEFS` and `FETCHCONTENT_SOURCE_DIR_ADS` give
+  them, and in the makefiles they come from `extlib/makefile-libPBeFS` and
+  `extlib/makefile-libADS`
 
 - the C++20 module `smspp.branchandxsolver` (`src/BranchAndXSolver.cppm`),
   which exports every name that the headers declare at namespace scope and
@@ -272,7 +420,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   RPATH relative to itself, so that an installed tree keeps working wherever
   it is moved
 
-[Unreleased]: https://gitlab.com/smspp/branchandxsolver/-/compare/0.3.0...develop
+[Unreleased]: https://gitlab.com/smspp/branchandxsolver/-/compare/0.4.0...develop
+[0.4.0]: https://gitlab.com/smspp/branchandxsolver/-/compare/0.3.0...0.4.0
 [0.3.0]: https://gitlab.com/smspp/branchandxsolver/-/compare/0.2.0...0.3.0
 [0.2.0]: https://gitlab.com/smspp/branchandxsolver/-/compare/0.1.0...0.2.0
 [0.1.0]: https://gitlab.com/smspp/branchandxsolver/-/tags/0.1.0

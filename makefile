@@ -13,13 +13,15 @@
 #           $(SW)        = compiler options                                  #
 #           $(SMS++INC)  = the -I$( core SMS++ directory )                   #
 #           $(SMS++OBJ)  = the libSMS++ library itself                       #
+#           $(libPBeFSINC) = the -I$( include directory of PBeFS )           #
+#           $(libADSINC) = the -I$( include directory of ADS )               #
 #           $(BAXSLVSDR) = the directory where the source is                 #
 #                                                                            #
 #   Output: $(BAXSLVOBJ)  = the final object(s) / library                    #
 #           $(BAXSLVH)    = the .h files to include                          #
 #           $(BAXSLVINC)  = the -I$( source directory )                      #
 #                                                                            #
-#                              Donato Meoli                                  #
+#                             Antonio Frangioni                              #
 #                         Dipartimento di Informatica                        #
 #                             Universita' di Pisa                            #
 #                                                                            #
@@ -49,7 +51,7 @@ clean::
 $(BAXSLVSDR)/obj/BranchAndXSolver.o: \
 	$(BAXSLVSDR)/src/BranchAndXSolver.cpp $(BAXSLVH) $(SMS++OBJ)
 	$(CC) -c $(BAXSLVSDR)/src/BranchAndXSolver.cpp -o $@ \
-	$(BAXSLVINC) $(SMS++INC) $(SW)
+	$(BAXSLVINC) $(SMS++INC) $(libPBeFSINC) $(libADSINC) $(SW)
 
 
 ############################ End of makefile #################################
