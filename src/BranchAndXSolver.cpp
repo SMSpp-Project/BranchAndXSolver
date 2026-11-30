@@ -159,6 +159,17 @@ static Solution * solution_of( Solver * slvr ,
  }
 
 /*--------------------------------------------------------------------------*/
+/// the moves of the :ChangeSolver between two lines of the log [see logNode()]
+
+namespace {
+struct MoveStats {
+ long moves = 0;            ///< the calls to moveBetweenNodes()
+ std::size_t changes = 0;   ///< the arcs of their paths
+ double time = 0;           ///< their time
+ };
+}
+
+/*--------------------------------------------------------------------------*/
 /// write on the log one line per explored node, in CSV form
 /** When a log stream is set [see Solver::set_log()], each node is described
  * by one line as soon as its fate is decided (right after its evaluation,
@@ -167,20 +178,27 @@ static Solution * solution_of( Solver * slvr ,
  * generated, in which order they were evaluated, what their relaxation bound
  * was, how the incumbent moved, and why each node was fenced. \p evalTime is
  * the time spent evaluating this very node, \p elapsed the time since the
- * beginning of the solve. */
+ * beginning of the solve; \p moves, if any, holds the moves of the
+ * :ChangeSolver since the previous line, which are written and reset. */
 
 static void logNode( std::ostream * log , int iter , ExploringNode * node ,
                      double bestBound , double elapsed , double evalTime ,
-                     bool boundPruned )
+                     bool boundPruned , MoveStats * moves = nullptr )
 {
  if( ! log )
   return;
  auto father = node->get_parent();
+ MoveStats none;
+ if( ! moves )
+  moves = & none;
  ( *log ) << iter << ',' << node->get_name() << ','
 	  << ( father ? father->get_name() : -1 ) << ','
 	  << node->get_level() << ',' << bestBound << ','
 	  << node->get_bound() << ',' << elapsed << ',' << evalTime
-	  << ',' << boundPruned << ',' << node->is_infeasible() << std::endl;
+	  << ',' << boundPruned << ',' << node->is_infeasible() << ','
+	  << moves->moves << ',' << moves->changes << ',' << moves->time
+	  << std::endl;
+ *moves = MoveStats();
  }
 
 /*--------------------------------------------------------------------------*/
@@ -190,7 +208,8 @@ static void logHeader( std::ostream * log )
 {
  if( log )
   ( *log ) << "iter,node,father,level,incumbent,dualBound,"
-	      "elapsedTime,evaluationTime,boundPruned,infeasible" << std::endl;
+	      "elapsedTime,evaluationTime,boundPruned,infeasible,"
+	      "moves,moveChanges,moveTime" << std::endl;
  }
 
 /*--------------------------------------------------------------------------*/
@@ -1550,6 +1569,7 @@ int BranchAndXSolver::explore( OpenList & open , std::mutex & globalMutex ,
 {
  RelaxationSolver * branchSolver = nullptr;
  int res = Solver::kOK;
+ MoveStats moves;   // for the log only
  ExploringNode * oldNode = nullptr;
  int iterations = 0;      // extractions from the open set, for the log
  std::vector< ExploringNode * > kept;  // surviving children of a node
@@ -1606,8 +1626,19 @@ int BranchAndXSolver::explore( OpenList & open , std::mutex & globalMutex ,
    continue;
    }
 
-  if( currentNode->get_parent() )   // the root: the solvers are already there
-   ExploringNode::moveBetweenNodes( oldNode , currentNode , solvers );
+  if( currentNode->get_parent() ) {  // at the root the solvers already are
+   if( f_log ) {  // the clock is read for the log only
+    const auto moveStart = std::chrono::high_resolution_clock::now();
+    moves.changes += ExploringNode::moveBetweenNodes( oldNode , currentNode ,
+                                                      solvers );
+    ++moves.moves;
+    moves.time += std::chrono::duration< double >(
+                 std::chrono::high_resolution_clock::now() - moveStart )
+                 .count();
+    }
+   else
+    ExploringNode::moveBetweenNodes( oldNode , currentNode , solvers );
+   }
 
   // with the lazy protocol the node is evaluated now, upon extraction,
   // rather than when it was created [see intBoundingProtocol]; a node is
@@ -1652,7 +1683,7 @@ int BranchAndXSolver::explore( OpenList & open , std::mutex & globalMutex ,
 	    prunedHere || cannot_improve( currentNode->get_bound() ,
 					  f_incumbentCell->load() ,
 					  minimizing ,
-					  relTol , absTol ) );
+					  relTol , absTol ) , & moves );
    node_step( currentNode , node_status( prunedHere ||
 			      cannot_improve( currentNode->get_bound() ,
 					      f_incumbentCell->load() ,
@@ -1728,7 +1759,7 @@ int BranchAndXSolver::explore( OpenList & open , std::mutex & globalMutex ,
 	      std::chrono::high_resolution_clock::now() - evalStart ).count() ,
 	     toPrune || cannot_improve( new_node->get_bound() ,
 					f_incumbentCell->load() , minimizing , relTol ,
-					absTol ) );
+					absTol ) , & moves );
     node_step( new_node , node_status( toPrune ||
 			    cannot_improve( new_node->get_bound() ,
 					    f_incumbentCell->load() ,
