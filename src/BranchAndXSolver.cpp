@@ -223,15 +223,13 @@ static void initializeVariables(
                                Solver * > > * f_HeuristicSolvers ,
                   bool & minimizing )
 {
- if( ! f_HeuristicSolvers->empty() )
-  minimizing = f_HeuristicSolvers->front().second->get_Block()
-                                  ->get_objective_sense() == Objective::eMin;
- else if( ! f_RelaxationSolvers->empty() )
-  minimizing = f_RelaxationSolvers->front().second->get_Block()
-                                  ->get_objective_sense() == Objective::eMin;
- else
+ // the RelaxationSolver branch, and with none of them there would be no
+ // tree: a BlockSolverConfig of heuristics only is refused
+ if( f_RelaxationSolvers->empty() )
   throw( std::logic_error( "BranchAndXSolver::initializeVariables: "
-         "both the HeuristicSolvers and the RelaxationSolvers are empty" ) );
+         "no RelaxationSolver, the BlockSolverConfig must describe one" ) );
+ minimizing = f_RelaxationSolvers->front().second->get_Block()
+                                ->get_objective_sense() == Objective::eMin;
 
  // the solver set moved along the tree is made of the traits (the moves
  // only ever apply() Changes)
@@ -1677,6 +1675,10 @@ int BranchAndXSolver::explore( OpenList & open , std::mutex & globalMutex ,
                           minimizing , relTol , absTol ) ) ) {
    node_step( currentNode , NodeStep::eBranched );
    auto & branches = currentNode->getBranches();
+   // a leaf, of which the brancher gives no Change, bounds the region it
+   // closes: its bound joins those of the fenced nodes [see get_lb()]
+   if( branches.empty() )
+    record_fenced( currentNode->get_bound() , minimizing );
    kept.clear();         // survivors, pushed after the loop
    for( std::size_t i = 0 ; i < branches.size() ; ++i ) {
     ExploringNode * new_node = new ExploringNode( branches[ i ] ,
@@ -2061,7 +2063,11 @@ int BranchAndXSolver::workerDFS( Node * currentNode ,
  if( ( ! toPrune ) &&
      ( ! cannot_improve( currentNode->get_bound() , f_incumbentCell->load() ,
                          minimizing , relTol , absTol ) ) ) {
+  // a leaf, of which the brancher gives no Change, bounds the region it
+  // closes
   auto branches = branchSolver->branch();
+  if( branches.empty() )
+   record_fenced( currentNode->get_bound() , minimizing );
   struct UnusedBranches
   {
    std::vector< Change * > & branches;
@@ -2151,6 +2157,8 @@ int BranchAndXSolver::ParallelDFSSolve( std::mutex & globalMutex , int K )
   if( ! cannot_improve( currentNode->get_bound() , f_incumbentCell->load() ,
                         minimizing , relTol , absTol ) ) {
    auto & branches = currentNode->getBranches();
+   if( branches.empty() )  // a leaf: its bound bounds the region it closes
+    record_fenced( currentNode->get_bound() , minimizing );
    for( Change *& br : branches ) {
     auto new_node = new ExploringNode(
       br , currentNode , currentNode->get_level() + 1 , ++nameCounter );
@@ -2405,6 +2413,10 @@ int BranchAndXSolver::ParallelDFSSolve( std::mutex & globalMutex , int K )
 
 int BranchAndXSolver::PBeFSSolve( std::mutex & globalMutex , int K )
 {
+ // as in the other explorations [see initializeVariables()]
+ if( f_RelaxationSolvers.empty() )
+  throw( std::logic_error( "BranchAndXSolver::PBeFSSolve: no "
+         "RelaxationSolver, the BlockSolverConfig must describe one" ) );
  K = std::max( 1 , K );
  // the copies of the Block and their Solver last as long as this solve
  struct DropWorkers {
