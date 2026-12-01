@@ -142,6 +142,18 @@ static void delete_tree( ExploringNode * root )
  delete root;
  }
 
+/// delete the undo Changes of the tree under \p root, so that the first
+/// descent into each node makes it again out of the data of that time
+
+static void forget_undo( ExploringNode * root )
+{
+ for( auto child : root->get_children() ) {
+  delete child->get_toFather();
+  child->set_toFather( nullptr );
+  forget_undo( child );
+  }
+ }
+
 /// the time by which a solve has to end, max() if none
 using Deadline = std::chrono::steady_clock::time_point;
 
@@ -1519,6 +1531,9 @@ int BranchAndXSolver::reseedFrontier( OpenList & open ,
  rootNode->initializeBound( minimizing );
  f_treeRoot = nullptr;  // ownership back to this solve
  currentNode = rootNode;
+ // an undo Change made under the old data would bring them back, say a
+ // bound that a Modification has moved since
+ forget_undo( rootNode );
 
  std::list< ExploringNode * > frontier;
  frontier.swap( subOptimalNodes );
