@@ -429,7 +429,9 @@ class BranchAndXSolver : public Solver {
                       relTol( 0 ) , absTol( 0 ) ,
                       configurationRS( nullptr ) ,
                       changes( Modification::eModAll ) ,
-                      subOptimalNodes() , infeasibleNodes() { }
+                      subOptimalNodes() , infeasibleNodes() {
+  v_events.resize( e_last_event_type_BXS );
+  }
 
 /*--------------------------------------------------------------------------*/
  /// destructor
@@ -676,7 +678,7 @@ class BranchAndXSolver : public Solver {
   *   name (the default) means no BlockSolverConfig: the inner Solver
   *   already there, if any, are kept.
   *
-  * - strPBeFSScheme ["shared"]: the name of the scheme of the
+  * - strPBeFSScheme ["stealing"]: the name of the scheme of the
   *   branch-and-bound of PBeFS that explores the tree when intTreeExplorer
   *   is PBeFS, which is given to PBeFS as it is, so that every scheme of
   *   PBeFS can be named [see bb_scheme() in PBeFS]; an unknown name throws
@@ -881,6 +883,57 @@ class BranchAndXSolver : public Solver {
   }
 
 /*--------------------------------------------------------------------------*/
+ /// the events of BranchAndXSolver, on top of those of ThinComputeInterface
+
+ enum event_type_BXS {
+  eEveryNode = e_last_event_type ,  ///< a node is evaluated or closed
+                                    /**< Called by the serial exploration
+   * each time a node has been evaluated, each time one is branched upon,
+   * and each time one is closed when extracted without being evaluated, so
+   * that a node may be given more than once, get_node_step() describing the
+   * node while the handler runs; the parallel depth-first exploration
+   * calls no handler. What the handler returns is not read. */
+  e_last_event_type_BXS             ///< first new event of derived classes
+  };
+
+/*--------------------------------------------------------------------------*/
+ /// the events supported: those of ThinComputeInterface and eEveryNode
+
+ [[nodiscard]] EventID max_event_number( void ) const override {
+  return( e_last_event_type_BXS );
+  }
+
+/*--------------------------------------------------------------------------*/
+ /// a node of the tree, as given to the handlers of eEveryNode
+
+ struct NodeStep {
+  /// what is of the node after its evaluation
+  enum node_status {
+   eOpen = 0 ,    ///< it can improve the incumbent: it waits to be branched
+   eBranched ,    ///< it is extracted and branched upon, its children next
+   ePruned ,      ///< its bound cannot improve the incumbent
+   eFathomed ,    ///< its relaxation is empty
+   eInteger ,     ///< closed by the incumbent its own evaluation found
+   eUnresolved    ///< its evaluation is inconclusive: it is set aside
+   };
+  int id = 0;                    ///< the node, 0 for the root
+  int parent = -1;               ///< its father, -1 for the root
+  int depth = 0;                 ///< its depth, 0 for the root
+  double bound = 0;              ///< its relaxation bound
+  double incumbent = 0;          ///< the incumbent after its evaluation
+  int status = eOpen;            ///< see node_status
+  const Change * change = nullptr;  ///< what makes it from its father,
+                                    ///< nullptr for the root
+  };
+
+/*--------------------------------------------------------------------------*/
+ /// the node being given to the handlers of eEveryNode
+
+ [[nodiscard]] const NodeStep & get_node_step( void ) const {
+  return( f_node_step );
+  }
+
+/*--------------------------------------------------------------------------*/
 /*------------------- METHODS FOR HANDLING THE PARAMETERS ------------------*/
 /*--------------------------------------------------------------------------*/
 /** @name Handling the parameters of the BranchAndXSolver
@@ -953,7 +1006,7 @@ class BranchAndXSolver : public Solver {
    return( dfltRS );
    }
   if( par == strPBeFSScheme ) {
-   static const std::string dfltScheme = "shared";
+   static const std::string dfltScheme = "stealing";
    return( dfltScheme );
    }
   return( Solver::get_dflt_str_par( par ) );
@@ -1164,6 +1217,8 @@ class BranchAndXSolver : public Solver {
 
  Solution * bestSolution; ///< the best solution found, valued bestBound
 
+ NodeStep f_node_step;    ///< the node given to eEveryNode
+
 /*--------------------------------------------------------------------------*/
 /*----------------------- PRIVATE PART OF THE CLASS ------------------------*/
 /*--------------------------------------------------------------------------*/
@@ -1172,6 +1227,14 @@ class BranchAndXSolver : public Solver {
 
 /*--------------------------------------------------------------------------*/
 /*--------------------------- PRIVATE METHODS ------------------------------*/
+/*--------------------------------------------------------------------------*/
+
+ /// gives the node to the handlers of eEveryNode, if there are any
+ /** \p status is NodeStep::node_status, but eFathomed when the node is
+  * infeasible whatever is given. */
+
+ void node_step( ExploringNode * node , int status );
+
 /*--------------------------------------------------------------------------*/
 
  /// create the inner Solver out of configurationRS
@@ -1654,7 +1717,7 @@ class BranchAndXSolver : public Solver {
 
  std::string nameRS;          ///< name of the BlockSolverConfig file
 
- std::string pbefsScheme = "shared";  ///< the scheme of PBeFS (see
+ std::string pbefsScheme = "stealing";  ///< the scheme of PBeFS (see
                                       ///< strPBeFSScheme)
 
  int pbefsSpawnDepth = 0;  ///< see intPBeFSSpawnDepth
@@ -2003,20 +2066,25 @@ class ExploringNode : public Node {
   * from the source to the common ancestor) and then, top-down, the node
   * Changes (descending from the common ancestor to the destination). The
   * nodes to descend are collected bottom-up in a buffer of the thread, which
-  * is taken for the call, so that a move costs no allocation. */
+  * is taken for the call, so that a move costs no allocation.
+  *
+  * @return the number of the arcs of the path, i.e., of the Changes applied
+  *         to each :ChangeSolver */
 
- static void moveBetweenNodes( ExploringNode * sourceNode ,
-                               ExploringNode * destNode ,
-                               std::list< ChangeSolver * > * solvers ) {
+ static std::size_t moveBetweenNodes( ExploringNode * sourceNode ,
+                                      ExploringNode * destNode ,
+                                      std::list< ChangeSolver * > * solvers ) {
   thread_local std::vector< ExploringNode * > buffer;
   std::vector< ExploringNode * > toDescend;
   toDescend.swap( buffer );
   toDescend.clear();
+  std::size_t up = 0;
   while( sourceNode->level != destNode->level ) {
    if( sourceNode->level > destNode->level ) {
     for( const auto s : *solvers )
      s->apply( sourceNode->toFather , false );
     sourceNode = sourceNode->parent;
+    ++up;
     }
    else {
     toDescend.push_back( destNode );
@@ -2027,6 +2095,7 @@ class ExploringNode : public Node {
    for( const auto s : *solvers )
     s->apply( sourceNode->toFather , false );
    sourceNode = sourceNode->parent;
+   ++up;
    toDescend.push_back( destNode );
    destNode = destNode->parent;
    }
@@ -2045,7 +2114,9 @@ class ExploringNode : public Node {
     modified = true;
     }
    }
+  const std::size_t steps = up + toDescend.size();
   toDescend.swap( buffer );
+  return( steps );
   }
 
 /*--------------------------------------------------------------------------*/
