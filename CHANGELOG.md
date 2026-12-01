@@ -9,6 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- the new event `eEveryNode` of `BranchAndXSolver` is called by the serial
+  exploration at each node evaluated, branched, or closed when extracted, and
+  `get_node_step()` gives its id, father, depth, relaxation bound, the
+  incumbent, the `Change` that makes it from its father and its status
+  (open, branched, pruned by the bound, fathomed by an empty relaxation,
+  closed by an incumbent of its own, set aside), so that the tree can be
+  followed node by node; nothing is done when no handler is set
+
+- the per-node CSV log of the serial explorations ends with the columns
+  `moves`, `moveChanges` and `moveTime`: the moves of the inner Solver
+  between two nodes since the previous line, the arcs of their paths and
+  their time, so that the log tells the time of the moves from that of the
+  evaluations; `moveBetweenNodes()` returns the length of the path
+
 - the parameters `intPBeFSSpawnDepth` and `intPBeFSBudget`, the spawn depth
   of the schemes `depthbounded` and `ordered` of PBeFS and the backtracks
   after which the scheme `budget` spawns tasks, whose defaults (those of
@@ -32,6 +46,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   bit is a promise of each of them rather than a kind
 
 ### Changed
+
+- the default of `strPBeFSScheme` is `stealing`, where it was `shared`: on
+  the knapsacks, whose nodes are cheap and whose moves along the tree
+  dominate, each worker keeping to its own subtree was about three times as
+  fast on 16 workers; a problem with costly nodes, as the generalized
+  assignment, may still name `shared`
 
 - with the lazy bounding protocol, a node extracted from the open set whose
   inherited bound cannot improve the incumbent is fenced, or pruned, without
@@ -59,6 +79,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `kLowPrecision`)
 
 ### Fixed
+
+- a leaf of the exploration, of which the brancher gives no Change, bounds
+  the region it closes: its bound joins those of the fenced nodes, in the
+  serial exploration, in the ramp-up and in the workers of the parallel
+  depth-first one, where it was dropped, so that a bound below the incumbent
+  within the tolerances did not reach `get_lb()` (`get_ub()`)
+
+- a `BlockSolverConfig` of heuristics only, with no `RelaxationSolver` to
+  branch, is refused with `std::logic_error`, as the documentation asks,
+  where `compute()` went on and dereferenced the missing brancher
 
 - the exploration of PBeFS gives its incumbent to the GlobalInformation
   [see `GlobalInformation::str_Incumbent`] as it improves, where it stayed at

@@ -77,6 +77,11 @@ The cases are:
   empty), both infeasible, with both bounds at the infinity of the sense;
 - a root whose relaxation is already integer, solved within a budget of one
   node;
+- a `BlockSolverConfig` of a heuristic alone, with no `RelaxationSolver` to
+  branch, which `compute()` refuses with `std::logic_error`;
+- a relaxation whose bound is a little worse than its value at every node,
+  under both bounding protocols: the bound of the leaves, below the
+  incumbent within the tolerances, has to be the bound of the solve;
 - a node budget (`intMaxNodes`) and a time budget (`dblMaxTime`) stopping the
   enumeration, with the status telling which one and no bound claimed on the
   side of the nodes not explored;

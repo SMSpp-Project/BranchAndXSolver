@@ -546,6 +546,19 @@ class BoxNearBound : public BoxConstantPartial
  };
 SMSpp_insert_in_factory_cpp_0( BoxNearBound );
 
+/// the relaxation of BoxRelaxation, whose bound is 5e-7 worse than its value
+/// at every node, the leaves included [see test_leaf_bound()]
+class BoxLeafBelow : public BoxRelaxation
+{
+ public:
+ OFValue get_lb() override { return( BoxRelaxation::get_lb() - 5e-7 ); }
+ OFValue get_ub() override { return( BoxRelaxation::get_ub() + 5e-7 ); }
+
+ private:
+ SMSpp_insert_in_factory_h;
+ };
+SMSpp_insert_in_factory_cpp_0( BoxLeafBelow );
+
 class BoxBadCertificate : public BoxRelaxation
 {
  public:
@@ -1435,6 +1448,65 @@ void test_cutoff( void )
  }
 
 /*--------------------------------------------------------------------------*/
+/// a BlockSolverConfig of a heuristic alone, with no RelaxationSolver to
+/// branch, is refused with std::logic_error, rather than crashing
+
+void test_heuristics_only( void )
+{
+ std::cout << "heuristics only" << std::endl;
+ for( bool max : { false , true } ) {
+  auto inst = make( 13 , max );
+  auto bnx = new_bnx( "InnerBSCfg-heuristic-only.txt" );
+  inst.block->register_Solver( bnx );
+  bool refused = false;
+  try {
+   bnx->compute();
+   }
+  catch( std::logic_error & ) {
+   refused = true;
+   }
+  catch( std::exception & e ) {
+   check( false , std::string( "heuristics only: compute() threw " ) +
+	  e.what() );
+   }
+  check( refused , "heuristics only: not refused" );
+  destroy( inst );
+  }
+ }
+
+/*--------------------------------------------------------------------------*/
+/// a leaf, of which the brancher gives no Change, bounds the region it
+/// closes: its bound, 5e-7 below its value, is that of the solve, under both
+/// bounding protocols
+
+void test_leaf_bound( void )
+{
+ std::cout << "bound of the leaves" << std::endl;
+ for( bool max : { false , true } )
+  for( int protocol : { 0 , 1 } ) {
+   auto inst = make( 13 , max );
+   const double opt = closed_form( inst.data , inst.max );
+   auto bnx = new_bnx( "InnerBSCfg-leaf-below.txt" );
+   set_int( bnx , "intBoundingProtocol" , protocol );
+   set_int( bnx , "intSolveMethod" , BranchAndXSolver::BestFS );
+   bnx->set_par( Solver::dblAbsAcc , 1e-6 );
+   inst.block->register_Solver( bnx );
+   const int status = bnx->compute();
+   const double v = bnx->get_var_value();
+   const double bound = max ? bnx->get_ub() : bnx->get_lb();
+   const double gap = max ? bound - opt : opt - bound;
+   check( status == Solver::kOK , "leaf bound: status " +
+	  std::to_string( status ) );
+   check( std::abs( v - opt ) <= 1e-9 * std::max( 1.0 , std::abs( opt ) ) ,
+	  "leaf bound: wrong value" );
+   check( ( gap >= 4e-7 ) && ( gap <= 2e-6 ) ,
+	  "leaf bound: the bound of the leaves is lost, gap " +
+	  std::to_string( gap ) );
+   destroy( inst );
+   }
+ }
+
+/*--------------------------------------------------------------------------*/
 /// a root whose relaxation is already integer: solved at the root, which
 /// a budget of a single node is enough for
 
@@ -1459,7 +1531,8 @@ void test_integral_root( void )
 
 /*--------------------------------------------------------------------------*/
 /// Every evaluated serial node has one CSV row, including roots and nodes
-/// whose evaluation returns before branching (infeasibility, stop or error).
+/// whose evaluation returns before branching (infeasibility, stop or error);
+/// the root has no move, and each move has at least one arc.
 void test_tree_log( void )
 {
  std::cout << "per-node CSV log" << std::endl;
@@ -1496,14 +1569,24 @@ void test_tree_log( void )
    while( std::getline( input , line ) ) {
     if( line.empty() || line[ 0 ] < '0' || line[ 0 ] > '9' )
      continue;
-    check( std::count( line.begin() , line.end() , ',' ) == 9 ,
+    check( std::count( line.begin() , line.end() , ',' ) == 12 ,
 	   tag + ": wrong CSV column count" );
+    std::vector< std::string > field;
+    std::istringstream cells( line );
+    for( std::string c ; std::getline( cells , c , ',' ) ; )
+     field.push_back( c );
+    if( field.size() != 13 )
+     continue;
+    const long moves = std::stol( field[ 10 ] );
+    const long arcs = std::stol( field[ 11 ] );
+    check( arcs >= moves && ( moves > 0 || arcs == 0 ) ,
+	   tag + ": a move without arcs" );
     if( rows++ == 0 ) {
-     const auto first = line.find( ',' );
-     check( line.substr( first + 1 , 7 ) == "0,-1,0," ,
+     check( field[ 1 ] == "0" && field[ 2 ] == "-1" && field[ 3 ] == "0" ,
 	    tag + ": first row is not the root" );
+     check( moves == 0 , tag + ": the root has a move" );
      if( kind == 1 )
-      check( line.back() == '1' , tag + ": infeasible root not marked" );
+      check( field[ 9 ] == "1" , tag + ": infeasible root not marked" );
      }
     }
    const auto evaluated =
@@ -2321,6 +2404,8 @@ int main( void )
   test_cutoff ,
   test_infeasible ,
   test_integral_root ,
+  test_heuristics_only ,
+  test_leaf_bound ,
   test_tree_log ,
   test_limits ,
   test_parameters ,
