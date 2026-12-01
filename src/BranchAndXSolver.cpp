@@ -50,6 +50,8 @@
 
 #include "PBeFS/bnb/BranchAndBoundScheme.h"
 
+#include "PBeFS/bnb/IncrementalBranchAndBound.h"
+
 /*--------------------------------------------------------------------------*/
 /*------------------------- NAMESPACE AND USING ----------------------------*/
 /*--------------------------------------------------------------------------*/
@@ -914,6 +916,8 @@ struct BXLink {
  double estimate = std::numeric_limits< double >::quiet_NaN();
  bool evaluated = false;                        ///< evaluated already
  bool pruned = false;                           ///< infeasible or fenced
+ /// infeasible with no cutoff, hence whatever the incumbent
+ bool infeasible = false;
  std::vector< std::shared_ptr< Change > > branches;  ///< to the children
  std::vector< double > estimates;               ///< of the children, if any
  /// the value of the feasible solution its evaluation has found, in the
@@ -964,6 +968,7 @@ struct BXNode {
   c->estimate = l->estimate;
   c->evaluated = l->evaluated;
   c->pruned = l->pruned;
+  c->infeasible = l->infeasible;
   c->branches = l->branches;
   c->estimates = l->estimates;
   c->found = l->found;
@@ -1008,6 +1013,10 @@ struct BXContext {
  std::vector< Relaxations * > relaxation;  ///< of each worker
  std::vector< Heuristics * > heuristic;    ///< of each worker
  std::atomic< int > error{ Solver::kOK };  ///< the first error, if any
+ /// the tree is kept [see intReoptimize]: every child is given to the
+ /// search, and a node fenced by the bound or by a cutoff is given with
+ /// its bound rather than as infeasible
+ bool keep = false;
 
  /// the sign that turns a value of the Block into one to minimize
  [[nodiscard]] double sign( void ) const { return( minimizing ? 1 : -1 ); }
@@ -1065,7 +1074,8 @@ class BXWorker {
    evaluate_here( n.p );
   PB::Evaluation e;
   e.bound = f_c.sign() * n->bound;
-  e.infeasible = n->pruned && std::isnan( n->found );
+  e.infeasible = n->pruned && std::isnan( n->found ) &&
+                 ( n->infeasible || ( ! f_c.keep ) );
   if( ! std::isnan( n->found ) )
    e.feasible = f_c.sign() * n->found;
   return( e );
@@ -1088,7 +1098,7 @@ class BXWorker {
     k->estimate = n->estimates[ i ];
    if( f_c.eager ) {
     evaluate_here( k );
-    if( k->pruned && std::isnan( k->found ) )
+    if( k->pruned && std::isnan( k->found ) && ( ! f_c.keep ) )
      continue;
     }
    kids.push_back( std::move( k ) );
@@ -1110,6 +1120,12 @@ class BXWorker {
  void evaluate_here( const std::shared_ptr< BXLink > & n ) {
   move_to( n );
   f_c.evaluated.fetch_add( 1 , std::memory_order_relaxed );
+  // a node evaluated again under changed data [see stale()] forgets the
+  // solution of its previous evaluation
+  n->found = std::numeric_limits< double >::quiet_NaN();
+  n->solution.reset();
+  // the cutoff that the relaxations are given [see computeRelaxations()]
+  const double cut = f_best;
   DFSNode tmp( nullptr );
   tmp.set_bound( n->bound );
   // a node with no undo Change is the root to the evaluation, which tells
@@ -1153,11 +1169,20 @@ class BXWorker {
     f_c.error.compare_exchange_strong( ok , res );
     }
    n->pruned = true;
+   n->infeasible = ( res == Solver::kInfeasible ) &&
+                   ( ! std::isfinite( cut ) );
    return;
    }
   n->pruned = toPrune || tmp.is_infeasible() ||
               cannot_improve( n->bound , f_cell.load() ,
                               f_c.minimizing , f_c.relTol , f_c.absTol );
+  // a relaxation given a cutoff may say infeasible when it has no solution
+  // better than it, which then bounds the node
+  if( tmp.is_infeasible() ) {
+   n->infeasible = ! std::isfinite( cut );
+   if( f_c.keep && ( ! n->infeasible ) )
+    n->bound = cut;
+   }
   if( ( ! n->pruned ) && bs ) {
    for( Change * c : bs->branch() )
     n->branches.emplace_back( c );
@@ -1235,16 +1260,16 @@ struct BXTree {
  using node_type = BXNode;
  static constexpr PB::Sense sense = PB::Sense::minimize;
 
- BXContext & c;                                 ///< the shared data
+ BXContext * c;                                 ///< the shared data
 
  [[nodiscard]] node_type root( void ) const {
   auto r = std::make_shared< BXLink >();
-  r->bound = c.minimizing ? - Inf< double >() : Inf< double >();
+  r->bound = c->minimizing ? - Inf< double >() : Inf< double >();
   return( r );
   }
 
  [[nodiscard]] BXWorker make_worker( unsigned i ) const {
-  return( BXWorker( c , i ) );
+  return( BXWorker( *c , i ) );
   }
 
  /// the estimate of the best value under n, which orders the nodes of a
@@ -1253,12 +1278,103 @@ struct BXTree {
  [[nodiscard]] double estimate( const node_type & n ) const {
   double e = n->bound;
   if( ! std::isnan( n->estimate ) )
-   e = c.minimizing ? std::max( n->estimate , n->bound )
-                    : std::min( n->estimate , n->bound );
-  return( c.sign() * e );
+   e = c->minimizing ? std::max( n->estimate , n->bound )
+                     : std::min( n->estimate , n->bound );
+  return( c->sign() * e );
   }
 
  };  // end( struct( BXTree ) )
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -*/
+/// the parameters of the searches of PBeFS that a kept tree is valid for
+
+struct BXSearch {
+ std::string scheme;                   ///< strPBeFSScheme
+ int workers;                          ///< the workers
+ int method;                           ///< intSolveMethod
+ bool eager;                           ///< the eager bounding protocol
+ bool minimizing;                      ///< the sense of the Block
+ std::vector< int > race;              ///< vintPBeFSRace
+ int raceNodes;                        ///< intPBeFSRaceNodes
+ double relTol;                        ///< dblRelAcc
+ double absTol;                        ///< dblAbsAcc
+ int nodes;                            ///< intMaxNodes
+ double time;                          ///< dblMaxTime
+ int spawnDepth;                       ///< intPBeFSSpawnDepth
+ int budget;                           ///< intPBeFSBudget
+ bool splitShared;                     ///< intPBeFSSplitShared
+
+ bool operator==( const BXSearch & ) const = default;
+ };
+
+/// the tree kept by the branch-and-bound of PBeFS across the solves [see
+/// BranchAndXSolver::PBeFSSolve()]: the problem, whose BXContext is that of
+/// the solve under way, the IncrementalBranchAndBound that keeps the
+/// leaves and the parameters of its searches
+
+struct BXKept {
+
+ BXKept( const PB::ParallelBBOptions & o , PB::BBScheme s , BXSearch p )
+  : t{ nullptr } , inc( t , o , s , PB::BBRepair::per_leaf ) ,
+    search( std::move( p ) ) {}
+
+ BXTree t;                                       ///< the problem
+ PB::IncrementalBranchAndBound< BXTree > inc;    ///< the kept tree
+ BXSearch search;                                ///< its parameters
+
+ };  // end( struct( BXKept ) )
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -*/
+/// forgets the evaluation of the node n, made under data that have changed
+/// since, so that the search evaluates it again; the solution it found is
+/// kept, being that of the incumbent if the changes leave it
+
+void stale( BXLink & n , bool minimizing )
+{
+ n.evaluated = false;
+ n.pruned = false;
+ n.infeasible = false;
+ n.bound = minimizing ? - Inf< double >() : Inf< double >();
+ n.branches.clear();
+ n.estimates.clear();
+ }
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -*/
+/// tells the kept tree inc what a Modification that it survives changes
+/// [see BranchAndXSolver::keeps_tree()], c being its ModConcern, in a
+/// search that minimizes the objective of the Block if minimizing and
+/// maximizes it otherwise; every test is empty, i.e., true on every node
+
+void tell( PB::IncrementalBranchAndBound< BXTree > & inc ,
+           Modification::ModConcern c , bool minimizing )
+{
+ using Inc = PB::IncrementalBranchAndBound< BXTree >;
+ const bool shrink = Modification::may_shrink_region( c );
+ const bool grow = Modification::may_grow_region( c );
+ if( shrink && grow ) {
+  inc.on( Inc::BoundsInvalidated{} );
+  inc.on( Inc::IncumbentInvalidated{} );
+  }
+ else
+  if( shrink )
+   inc.on( Inc::RegionRestricted{} );
+  else
+   if( grow )
+    inc.on( Inc::RegionEnlarged{} );
+
+ // the objective of the search, the Block's times the sign, cannot
+ // decrease: the bounds stay valid
+ const bool up = c & Modification::eObjUp;
+ const bool down = c & Modification::eObjDown;
+ if( ! ( up || down ) )
+  return;
+ Inc::ObjectiveChanged o;
+ if( minimizing ? ( ! down ) : ( ! up ) )
+  o.correction = []( const BXNode & ) {
+   return( std::optional< double >( 0 ) );
+   };
+ inc.on( std::move( o ) );
+ }
 
 }  // anonymous namespace
 
@@ -1378,15 +1494,15 @@ int BranchAndXSolver::compute( bool changedvars )
  // depth-first one, whose worker forest is not kept [see ParallelDFSSolve()]
  const bool parallelDFS = ( solveType == DFS ) &&
                           ( get_int_par( intMaxThread ) > 1 );
- // the branch-and-bound of PBeFS, which retains no tree either
+ // the branch-and-bound of PBeFS, which keeps its own [see PBeFSSolve()]
  const bool astar = ( treeExplorer != OwnExplorer );
 
  // incumbent-dependent local fixing folded into the branching Changes is
  // unsafe when the tree is retained across re-solves with different
  // incumbents: forbid it in that case, allow it otherwise [see
  // GlobalInformation::local_fixing_allowed()]
- f_lfaCell->store( ! ( ( reoptimize > 0 ) && ( ! parallelDFS ) &&
-                       ( ! astar ) ) );
+ f_lfaCell->store( ! ( ( reoptimize > 0 ) &&
+                       ( astar || ( ! parallelDFS ) ) ) );
 
  // nothing changed since the last solve, which has ended: its answer
  // stands; one stopped by a budget goes on instead [see Solver::kStopTime]
@@ -1406,9 +1522,10 @@ int BranchAndXSolver::compute( bool changedvars )
   // is discarded; the test is not keeps_tree( changes ), since the bits of
   // different Modification or-ed together (an added Variable and an added
   // Constraint, say) may read as one that the tree does not survive
+  // that of PBeFS is kept unless changed anything [see PBeFSSolve()]
   if( ( changes == Modification::eModAll ) || ( ! reoptimize ) ||
       parallelDFS || astar )
-   discardRetainedTree();
+   discardRetainedTree( astar && ( changes != Modification::eModAll ) );
 
   bestBound = no_incumbent();
   // no incumbent yet [see no_incumbent() and GlobalInformation::str_Incumbent]
@@ -1462,6 +1579,7 @@ int BranchAndXSolver::compute( bool changedvars )
              << get_evaluated_nodes() << std::endl;
 
  changes = 0;
+ v_changes.clear();
  return( f_state );
 
  }  // end( BranchAndXSolver::compute )
@@ -2644,13 +2762,60 @@ int BranchAndXSolver::PBeFSSolve( std::mutex & globalMutex , int K )
  if( start_incumbent() != no_incumbent() )
   o.incumbent = c.sign() * start_incumbent();
 
- const BXTree t{ c };
- const auto s = PB::parallel_branch_and_bound( t ,
-                                               PB::bb_scheme( pbefsScheme ) ,
-                                               o );
+ // the tree is kept with intReoptimize and no cutoff [see compute()]
+ const std::vector< Modification::ModConcern > told = std::move( v_changes );
+ v_changes.clear();
+ c.keep = ( reoptimize > 0 ) && ( ! o.incumbent );
+ if( ! c.keep )
+  f_pbefsTree.reset();
+ const auto search = [ & ]( void ) {
+  if( ! c.keep ) {
+   const BXTree t{ & c };
+   return( PB::parallel_branch_and_bound( t , PB::bb_scheme( pbefsScheme ) ,
+                                          o ) );
+   }
+  BXSearch p{ pbefsScheme , K , int( solveType ) , c.eager , minimizing ,
+              pbefsRace , pbefsRaceNodes , relTol , absTol , nodeBudget ,
+              timeBudget , pbefsSpawnDepth , pbefsBudget ,
+              pbefsSplitShared };
+  auto kept = std::static_pointer_cast< BXKept >( f_pbefsTree );
+  if( kept && ( kept->search == p ) ) {
+   if( ! told.empty() )             // the nodes are evaluated again
+    kept->inc.on( PB::BBNodesUpdated< BXNode >{
+     [ minimizing ]( BXNode & n ) {
+      if( n.p )
+       stale( *n.p , minimizing );
+      } } );
+   for( const auto ch : told )
+    tell( kept->inc , ch , minimizing );
+   }
+  else {                            // from the root
+   kept = std::make_shared< BXKept >( o , PB::bb_scheme( pbefsScheme ) ,
+                                      std::move( p ) );
+   f_pbefsTree = kept;
+   }
+  // the tree is lost with an exception, and searched from the root after
+  struct Guard {
+   BranchAndXSolver * bxs;
+   BXKept & k;
+   bool done = false;
+   ~Guard() {
+    k.t.c = nullptr;
+    if( ! done )
+     bxs->f_pbefsTree.reset();
+    }
+   } guard{ this , *kept };
+  kept->t.c = & c;
+  auto sol = kept->inc.solve();
+  guard.done = true;
+  return( sol );
+  };
+ const auto s = search();
 
- if( c.error.load() != kOK )
+ if( c.error.load() != kOK ) {
+  f_pbefsTree.reset();
   return( c.error.load() );
+  }
  // the solution is that of the incumbent node
  if( s.node && ( *s.node )->solution ) {
   bestBound = ( *s.node )->found;
@@ -2708,8 +2873,10 @@ bool BranchAndXSolver::add_unresolved_bounds( bool minimizing )
 
 /*--------------------------------------------------------------------------*/
 
-void BranchAndXSolver::discardRetainedTree( void )
+void BranchAndXSolver::discardRetainedTree( bool keepPBeFS )
 {
+ if( ! keepPBeFS )
+  f_pbefsTree.reset();
  if( ! f_treeRoot )
   return;
 
@@ -2760,8 +2927,10 @@ void BranchAndXSolver::process_outstanding_Modification( void )
          ( ! Modification::changes_objective( c ) ) ) ||
        ( ! keeps_tree( c ) ) )
     changes = Modification::eModAll;
-   else
+   else {
     changes |= c;
+    v_changes.push_back( c );
+    }
    };
 
  for( const auto & mod : v_mod_tmp )

@@ -41,6 +41,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   worker of the parallel explorations but the first, so that the racers
   (and the workers) may have differently configured inner Solver
 
+- with `intReoptimize` the branch-and-bound of PBeFS keeps its tree across
+  the calls of `compute()`, by the `IncrementalBranchAndBound` of PBeFS
+  (whose pinned commit is now 1d94702), where it searched from the root at
+  each of them: a re-solve tells it, for each `Modification` that the tree
+  survives, whether the region may only shrink, only grow or both, and
+  whether the objective may only get worse, and PBeFS searches again only
+  the leaves that these changes reopen; with a cutoff, or with
+  `intReoptimize` at 0 (the default), it still searches from the root
+
 ### Changed
 
 - the default of `strPBeFSScheme` is `stealing`, where it was `shared`: on

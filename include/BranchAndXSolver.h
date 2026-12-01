@@ -296,8 +296,13 @@ class BranchAndXSolver : public Solver {
    * re-evaluated frontier instead of re-deriving the whole tree [see
    * reseedFrontier()]; the strategy only decides the order in which the
    * frontier is re-explored, which is that of its own open set. The
-   * parallel depth-first exploration [see ParallelDFSSolve()] does not
-   * retain anything, and always solves from scratch. Note
+   * branch-and-bound of PBeFS [see intTreeExplorer] keeps the leaves of
+   * its tree instead, and a re-solve tells it what each Modification
+   * changes, so that it searches again only the leaves that the changes
+   * reopen [see PBeFSSolve()]; it does not with a cutoff [see
+   * dblUpCutOff], and then solves from scratch. The parallel depth-first
+   * exploration [see ParallelDFSSolve()] does not retain anything, and
+   * always solves from scratch. Note
    * that in a binary enumeration the fenced frontier is about as large as
    * the interior, so this pays off when evaluating a node is expensive
    * (say, LP-like relaxations) and/or few nodes re-open, while for very
@@ -501,7 +506,7 @@ class BranchAndXSolver : public Solver {
   *   of PBeFS [see PBeFSSolve()] by the scheme that strPBeFSScheme names,
   *   on max( intMaxThread , 1 ) workers; the strategy, the bounding
   *   protocol, the tolerances and the budgets are the same, and the tree
-  *   is never retained [see intReoptimize].
+  *   is retained only with intReoptimize [see PBeFSSolve()].
   *
   * - intPBeFSSpawnDepth [0]: the spawn depth of the schemes of PBeFS that
   *   make tasks of the nodes above a depth (depthbounded) or at a depth
@@ -1420,7 +1425,25 @@ class BranchAndXSolver : public Solver {
   * they are extracted; with the eager one, a child whose evaluation has
   * found a feasible solution is given to the search even when it cannot
   * improve on that solution, and the solution is lost only if the
-  * incumbent is within the tolerances of it when the child is extracted. */
+  * incumbent is within the tolerances of it when the child is extracted.
+  *
+  * With intReoptimize, the tree is kept across compute() calls by the
+  * incremental branch-and-bound of PBeFS, with every child given to the
+  * search (the eager protocol included) and the nodes fenced by the bound
+  * or by a cutoff given to the search with their bound rather than as
+  * infeasible, so that the leaves cover the region. A re-solve tells it
+  * what each Modification changes [see v_changes]: one that may only
+  * shrink the region is a restriction of every node, one that may only
+  * make it grow is an enlargement, one that may do both forgets the bounds
+  * and the incumbent; a change of the Objective that cannot make it
+  * better (lower when minimizing) keeps the bounds, any other forgets
+  * them. Every node is concerned, and its evaluation is done again under
+  * the new data when the search reaches it; PBeFS searches again the
+  * leaves that the changes reopen, and from the root when they are more
+  * than the nodes of its last search from the root. A Modification that the
+  * tree does not survive [see keeps_tree()], a change of the sense, of
+  * the parameters of the search or of the number of workers, an error and
+  * an exception discard the tree, and the search starts from the root. */
 
  int PBeFSSolve( std::mutex & globalMutex , int K );
 
@@ -1431,9 +1454,10 @@ class BranchAndXSolver : public Solver {
  static void checkPBeFSScheme( const std::string & name );
 
 /*--------------------------------------------------------------------------*/
- /// delete the tree retained for reoptimization (if any) and its frontier
+ /// delete the tree retained for reoptimization (if any) and its frontier,
+ /// and that kept by PBeFS unless \p keepPBeFS [see PBeFSSolve()]
 
- void discardRetainedTree( void );
+ void discardRetainedTree( bool keepPBeFS = false );
 
 /*--------------------------------------------------------------------------*/
  /// whether the time budget of the current solve is over
@@ -1627,6 +1651,16 @@ class BranchAndXSolver : public Solver {
 
  /// the root of the tree retained for reoptimization, nullptr if none
  ExploringNode * f_treeRoot;
+
+ /// the tree kept by the branch-and-bound of PBeFS for reoptimization
+ /// [see intReoptimize and PBeFSSolve()], whose type only the source knows,
+ /// nullptr if none
+ std::shared_ptr< void > f_pbefsTree;
+
+ /// what each outstanding Modification changes that the tree survives
+ /// [see keeps_tree()], in the order in which they came, which PBeFSSolve()
+ /// tells the tree it keeps
+ std::vector< Modification::ModConcern > v_changes;
 
  /// node evaluations in the current compute(), also shared by DFS workers
  std::atomic< long > f_evaluated_nodes{ 0 };

@@ -44,7 +44,8 @@
  * InnerBSCfg-wrong-estimate.txt (the relaxations with the estimates) and
  * InnerBSCfg-unresolved.txt (the inconclusive relaxation) and
  * InnerBSCfg-throw.txt (the relaxation that throws), read from the working
- * directory.
+ * directory, as are the ComputeConfig of the BranchAndXSolver whose re-solves
+ * out of a kept tree are compared with solves from scratch (BXCfg*.txt).
  *
  * The test needs nothing but the core, so that the CI of BranchAndXSolver
  * builds this module alone. The relaxation acts on the Block rather than on
@@ -94,23 +95,28 @@ using namespace SMSpp_di_unipi_it;
 /*--------------------------------------------------------------------------*/
 /*---------------------------- CLASS BoundChange ---------------------------*/
 /*--------------------------------------------------------------------------*/
-/// the Change setting both the bounds of a BoxConstraint
+/// the Change tightening the bounds of a BoxConstraint to the given ones,
+/// or, if exact, setting them; its undo is exact, while those of the
+/// branchings tighten, so that they still split the box of a node after a
+/// Modification of the bounds of the Block
 
 class BoundChange : public Change {
 
  public:
 
  explicit BoundChange( BoxConstraint * c = nullptr , double l = 0 ,
-                       double u = 0 ) : Change() , f_c( c ) , f_l( l ) ,
-                                        f_u( u ) {}
+                       double u = 0 , bool exact = false )
+  : Change() , f_c( c ) , f_l( l ) , f_u( u ) , f_exact( exact ) {}
 
  Change * apply( Block * block , bool doUndo = false ,
                  ModParam issueMod = eNoBlck ,
                  ModParam issueAMod = eNoBlck ) override {
   auto undo = doUndo ? new BoundChange( f_c , f_c->get_lhs() ,
-                                        f_c->get_rhs() ) : nullptr;
-  f_c->set_lhs( f_l , issueMod );
-  f_c->set_rhs( f_u , issueMod );
+                                        f_c->get_rhs() , true ) : nullptr;
+  f_c->set_lhs( f_exact ? f_l : std::max( f_l , f_c->get_lhs() ) ,
+                issueMod );
+  f_c->set_rhs( f_exact ? f_u : std::min( f_u , f_c->get_rhs() ) ,
+                issueMod );
   return( undo );
   }
 
@@ -123,6 +129,7 @@ class BoundChange : public Change {
  BoxConstraint * f_c;  ///< the BoxConstraint
  double f_l;           ///< its new lower bound
  double f_u;           ///< its new upper bound
+ bool f_exact;         ///< whether the bounds are set, not tightened
 
  SMSpp_insert_in_factory_h;
 
@@ -242,8 +249,9 @@ class BoxRelaxation : public BoxBase , public RelaxationSolver {
 
   auto & c = ( *f_box )[ j ];
   const double v = f_val[ j ];
-  Change * down = new BoundChange( & c , c.get_lhs() , std::floor( v ) );
-  Change * up = new BoundChange( & c , std::ceil( v ) , c.get_rhs() );
+  Change * down = new BoundChange( & c , - Inf< double >() ,
+                                   std::floor( v ) );
+  Change * up = new BoundChange( & c , std::ceil( v ) , Inf< double >() );
   f_j = j;
   f_down_first = v - std::floor( v ) < 0.5;
   trace.push_back( double( j ) + v / 1000 );
@@ -773,20 +781,32 @@ double value( const std::vector< Coord > & data ,
  }
 
 /*--------------------------------------------------------------------------*/
-/// the integer optimum in closed form, INF ( -INF ) if there is none
+/// an integer optimal point in closed form, empty if there is none
 
-double closed_form( const std::vector< Coord > & data , bool max )
+std::vector< double > closed_point( const std::vector< Coord > & data ,
+                                    bool max )
 {
  std::vector< double > x;
  for( const auto & d : data ) {
   const double lo = std::ceil( d.l ) , hi = std::floor( d.u );
   if( lo > hi )
-   return( max ? - INF : INF );
+   return( std::vector< double >() );
   const double c = std::clamp( - d.b / ( 2 * d.q ) , lo , hi );
   const double f = std::floor( c ) , g = std::ceil( c );
   const double vf = d.q * f * f + d.b * f , vg = d.q * g * g + d.b * g;
   x.push_back( ( max ? vf >= vg : vf <= vg ) ? f : g );
   }
+ return( x );
+ }
+
+/*--------------------------------------------------------------------------*/
+/// the integer optimum in closed form, INF ( -INF ) if there is none
+
+double closed_form( const std::vector< Coord > & data , bool max )
+{
+ const auto x = closed_point( data , max );
+ if( x.empty() )
+  return( max ? - INF : INF );
  return( value( data , x ) );
  }
 
@@ -2302,6 +2322,208 @@ void test_integrality_change( void )
         "a Variable becoming continuous has kept the retained tree" );
  }
 
+/*--------------------------------------------------------------------------*/
+/// a BranchAndXSolver with the ComputeConfig of the given file
+
+Solver * bnx_of( const std::string & file )
+{
+ std::unique_ptr< Configuration > c( Configuration::deserialize( file ) );
+ auto cc = dynamic_cast< ComputeConfig * >( c.get() );
+ if( ! cc )
+  throw( std::invalid_argument( "bnx_of: " + file + " has no "
+                                "ComputeConfig" ) );
+ auto bnx = Solver::new_Solver( "BranchAndXSolver" );
+ bnx->set_ComputeConfig( cc );
+ return( bnx );
+ }
+
+/*--------------------------------------------------------------------------*/
+/// moves a bound of the coordinate i to v; the Modification says that the
+/// region may only shrink or only grow by c, or, if c is 0, is that of the
+/// BoxConstraint, which may do both
+
+void move_bound( Instance & inst , std::size_t i , bool upper , double v ,
+                 Modification::ModConcern c )
+{
+ auto & box = ( *inst.box )[ i ];
+ ( upper ? inst.data[ i ].u : inst.data[ i ].l ) = v;
+ if( ! c ) {
+  if( upper )
+   box.set_rhs( v );
+  else
+   box.set_lhs( v );
+  return;
+  }
+ if( upper )
+  box.set_rhs( v , eNoMod );
+ else
+  box.set_lhs( v , eNoMod );
+ auto mod = std::make_shared< OneVarConstraintMod >( & box , upper ?
+                                                    RowConstraintMod::eChgRHS
+                                                  : RowConstraintMod::eChgLHS
+                                                    );
+ mod->set_changes( c );
+ inst.block->add_Modification( mod );
+ }
+
+/// cuts the optimal point off, keeping integer points in the box
+void tighten( Instance & inst )
+{
+ const auto shrink = Modification::eModCnsSide | Modification::eRegnShrink;
+ const auto x = closed_point( inst.data , inst.max );
+ for( std::size_t i = 0 ; i < x.size() ; ++i )
+  if( x[ i ] > std::ceil( inst.data[ i ].l ) ) {
+   move_bound( inst , i , true , x[ i ] - 0.5 , shrink );
+   return;
+   }
+ for( std::size_t i = 0 ; i < x.size() ; ++i )
+  if( x[ i ] < std::floor( inst.data[ i ].u ) ) {
+   move_bound( inst , i , false , x[ i ] + 0.5 , shrink );
+   return;
+   }
+ }
+
+/// relaxes the upper bound of a coordinate at its upper bound, if any
+void relax( Instance & inst )
+{
+ const auto grow = Modification::eModCnsSide | Modification::eRegnGrow;
+ const auto x = closed_point( inst.data , inst.max );
+ std::size_t j = 0;
+ for( std::size_t i = 0 ; i < x.size() ; ++i )
+  if( x[ i ] == std::floor( inst.data[ i ].u ) ) {
+   j = i;
+   break;
+   }
+ move_bound( inst , j , true , inst.data[ j ].u + 1.5 , grow );
+ }
+
+/// shifts the objective by a constant that makes it no better
+void worsen( Instance & inst )
+{
+ inst.f->set_constant_term( inst.f->get_constant_term() +
+                            ( inst.max ? -3 : 3 ) );
+ }
+
+/// changes the coefficients of the coordinate i, which may move the
+/// objective either way
+void reweigh( Instance & inst , std::size_t i , double db , double fq )
+{
+ inst.data[ i ].b += db;
+ inst.data[ i ].q *= fq;
+ inst.f->modify_term( i , inst.data[ i ].b , inst.data[ i ].q );
+ }
+
+/*--------------------------------------------------------------------------*/
+/// sequences of Modification of the bounds and of the Objective between
+/// the compute(), by the own serial exploration and by the branch-and-bound
+/// of PBeFS, both keeping their tree [see intReoptimize]: after each step
+/// the value of the re-solve is that of a solve from scratch of the same
+/// problem, and the nodes evaluated by either are printed
+
+void test_incremental( void )
+{
+ std::cout << "re-solves of a kept tree after sequences of Modification"
+           << std::endl;
+ const std::vector< std::pair< std::string ,
+                    std::function< void( Instance & ) > > > steps = {
+  { "tightened bound" , tighten } ,
+  { "relaxed bound" , relax } ,
+  { "objective no better" , worsen } ,
+  { "objective either way" ,
+    []( Instance & i ) { reweigh( i , 2 , 2.5 , 1 ); } } ,
+  { "bound either way" , []( Instance & i ) {
+     move_bound( i , 3 , true , i.data[ 3 ].u + 0.7 , 0 ); } } ,
+  { "integer" , []( Instance & i ) {
+     ( *i.x )[ 4 ].set_type( ColVariable::kInteger ); } } ,
+  { "mixed" , []( Instance & i ) {
+     tighten( i );
+     relax( i );
+     reweigh( i , 5 , -1 , 1.5 );
+     worsen( i ); } } ,
+  { "tightened twice" , []( Instance & i ) {
+     tighten( i );
+     tighten( i ); } } ,
+  { "continuous" , []( Instance & i ) {
+     ( *i.x )[ 4 ].set_type( ColVariable::kContinuous ); } } ,
+  { "nothing" , []( Instance & ) {} }
+  };
+
+ for( const std::string cfg : { "BXCfg-reopt.txt" , "BXCfg-reopt-pbefs.txt" ,
+                                "BXCfg-reopt-pbefs-sequential.txt" ,
+                                "BXCfg-reopt-pbefs-shared.txt" ,
+                                "BXCfg-reopt-pbefs-lazy.txt" } )
+  for( bool max : { false , true } ) {
+   auto kept = make( max ? 11 : 7 , max );
+   auto scratch = make( max ? 11 : 7 , max );
+   Solver * bk = nullptr;
+   Solver * bs = nullptr;
+   try {
+    bk = bnx_of( cfg );
+    bs = bnx_of( "BXCfg.txt" );
+    }
+   catch( std::exception & e ) {
+    check( false , cfg + ": " + e.what() );
+    delete bk;
+    destroy( kept );
+    destroy( scratch );
+    continue;
+    }
+   kept.block->register_Solver( bk );
+   scratch.block->register_Solver( bs );
+   int total_k = 0 , total_s = 0;
+   for( std::size_t k = 0 ; k <= steps.size() ; ++k ) {
+    const std::string name = cfg + ( max ? ", max, " : ", min, " ) +
+                             ( k ? steps[ k - 1 ].first : "first solve" );
+    if( k ) {
+     steps[ k - 1 ].second( kept );
+     steps[ k - 1 ].second( scratch );
+     }
+    int sk = Solver::kError , ss = Solver::kError;
+    int nk = BoxBase::n_compute;
+    try {
+     sk = bk->compute();
+     nk = BoxBase::n_compute - nk;
+     }
+    catch( std::exception & e ) {
+     check( false , name + ": compute() threw " + e.what() );
+     break;
+     }
+    int ns = BoxBase::n_compute;
+    try {
+     ss = bs->compute();
+     ns = BoxBase::n_compute - ns;
+     }
+    catch( std::exception & e ) {
+     check( false , name + ", from scratch: compute() threw " + e.what() );
+     break;
+     }
+    const double vk = bk->get_var_value() , vs = bs->get_var_value();
+    const bool ok = ( sk == Solver::kOK ) && ( ss == Solver::kOK ) &&
+                    ( std::abs( vk - vs ) <=
+                      tol * std::max( 1.0 , std::abs( vs ) ) );
+    if( k ) {
+     total_k += nk;
+     total_s += ns;
+     }
+    std::cout << std::left << std::setw( 58 ) << name << std::right
+              << std::scientific << std::setprecision( 9 ) << " value "
+              << vk << " / " << vs << " nodes " << std::setw( 3 ) << nk
+              << " / " << std::setw( 3 ) << ns << ( ok ? "  OK" : "  KO" )
+              << std::endl;
+    check( ok , name + ": status " + std::to_string( sk ) + " value " +
+           std::to_string( vk ) + ", from scratch status " +
+           std::to_string( ss ) + " value " + std::to_string( vs ) );
+    }
+   std::cout << "  " << cfg << ( max ? ", max" : ", min" )
+             << ": nodes of the re-solves " << total_k
+             << " kept / " << total_s << " from scratch" << std::endl;
+   destroy( kept );
+   destroy( scratch );
+   }
+ }
+
+/*--------------------------------------------------------------------------*/
+
 void test_cutoff_without_incumbent()
 {
  for( int protocol : { 0 , 1 } )
@@ -2467,6 +2689,7 @@ int main( void )
   test_detach_reattach ,
   test_objective_change ,
   test_integrality_change ,
+  test_incremental ,
   test_compute_unlock ,
   test_parallel_no_copy ,
   test_cutoff_without_incumbent ,

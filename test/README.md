@@ -95,7 +95,12 @@ The cases are:
   nothing changed;
 - a change of variable integrality, retaining the tree when valid and
   rebuilding it when necessary, with the result compared against a solve
-  from scratch.
+  from scratch;
+- sequences of `Modification` of the bounds (tightened, relaxed, or either
+  way) and of the `Objective` (no better, or either way), alone and mixed,
+  re-solved out of the tree kept by the own serial exploration and by the
+  branch-and-bound of PBeFS (`test_incremental`), each value compared with
+  that of a solve from scratch, and the nodes of either printed.
 
 ### Partial results and branching
 
@@ -168,6 +173,8 @@ The additional configurations, read from this directory, are:
 | [InnerBSCfg-partial.txt](InnerBSCfg-partial.txt) | Return-code boundaries, missing bounds or solutions, sufficiently advanced results, and resumption. |
 | [InnerBSCfg-throw.txt](InnerBSCfg-throw.txt) | An inner Solver that throws, at the root or deeper, serially, in the re-seeding of a retained tree and in PBeFS, must leave none of the Changes of the nodes on the `Block`, and the next solve must find the optimum. |
 | [InnerBSCfg-time-probe.txt](InnerBSCfg-time-probe.txt) | Propagated time limits, restoration of the original limit, and no stale result extraction after an expired budget. |
+| [BXCfg.txt](BXCfg.txt) | The `ComputeConfig` of the solves from scratch of `test_incremental`. |
+| [BXCfg-reopt.txt](BXCfg-reopt.txt), [BXCfg-reopt-pbefs.txt](BXCfg-reopt-pbefs.txt), [BXCfg-reopt-pbefs-sequential.txt](BXCfg-reopt-pbefs-sequential.txt), [BXCfg-reopt-pbefs-shared.txt](BXCfg-reopt-pbefs-shared.txt), [BXCfg-reopt-pbefs-lazy.txt](BXCfg-reopt-pbefs-lazy.txt) | The kept trees of `test_incremental`: the own serial exploration, and PBeFS by the schemes stealing, sequential and shared, and lazily. |
 
 ## Parallelism covered
 
