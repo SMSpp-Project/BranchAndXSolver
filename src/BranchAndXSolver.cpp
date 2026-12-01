@@ -1271,8 +1271,11 @@ struct BXTree {
   }
 
  /// the cost of moving the Solver from the parent of n to n and back:
- /// the Changes of the edge, those in a GroupChange counted one by one
+ /// the Changes of the edge, those in a GroupChange counted one by one;
+ /// 1 for a node with no BXLink (one moved from)
  [[nodiscard]] double move_cost( const node_type & n ) const {
+  if( ! n.p )
+   return( 1 );
   return( double( change_count( n->change.get() ) ) );
   }
 
