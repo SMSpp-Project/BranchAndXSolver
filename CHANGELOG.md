@@ -85,6 +85,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- a re-solve out of the tree retained by the serial explorations makes
+  again the undo Changes of its nodes, where it applied those made under
+  the data of the previous solve, which brought back what a Modification
+  had changed since (say, a bound of a Variable that a branching also
+  changes), so that the Block kept the old data
+
 - an inner Solver that throws during the exploration leaves none of the
   Changes of the nodes on the Block: the inner Solver are taken back to the
   root and the tree is deleted before the exception goes on, in the serial
