@@ -1100,7 +1100,8 @@ void test_tree_explorer( void )
                                    "deterministic" , "selfsplit" ,
                                    "stealing" , "multiqueue" ,
                                    "depthbounded" , "budget" ,
-                                   "stackstealing" , "ordered" };
+                                   "stackstealing" , "ordered" ,
+                                   "affinity" };
 
  bool refused = false;
  auto none = new_bnx();
@@ -1197,6 +1198,76 @@ void test_tree_explorer( void )
            std::to_string( status ) + ", not kInfeasible" );
     destroy( inst );
     }
+ }
+
+/*--------------------------------------------------------------------------*/
+/// the scheme sequential of PBeFS with one worker evaluates the nodes of
+/// the own best-first search, in both senses, under both bounding
+/// protocols, with and without the heuristic, since the values that the
+/// eager evaluation of a child finds reach the incumbent of PBeFS at once;
+/// the selection by locality [see intPBeFSLocality], by the schemes that
+/// have it, and the ties by the push alone [see intPBeFSTiesByDepth] give
+/// the optimum
+
+void test_pbefs_locality( void )
+{
+ std::cout << "PBeFS against the own best-first search, and its "
+           << "locality" << std::endl;
+ for( const std::string cfg : { "InnerBSCfg.txt" ,
+                                "InnerBSCfg-rounding.txt" } )
+  for( unsigned seed : { 7u , 11u , 13u } )
+   for( bool max : { false , true } )
+    for( int p = 0 ; p < 2 ; ++p ) {
+     long nodes[ 2 ];
+     const std::string name = cfg + ", seed " + std::to_string( seed ) +
+                              ( max ? ", max, " : ", min, " ) +
+                              ( p ? "lazy" : "eager" );
+     for( int t : { int( BranchAndXSolver::OwnExplorer ) ,
+                    int( BranchAndXSolver::PBeFS ) } ) {
+      auto inst = make( seed , max );
+      auto bnx = new_bnx( cfg );
+      set_int( bnx , "intTreeExplorer" , t );
+      set_str( bnx , "strPBeFSScheme" , "sequential" );
+      set_int( bnx , "intSolveMethod" , BranchAndXSolver::BestFS );
+      set_int( bnx , "intBoundingProtocol" , p );
+      inst.block->register_Solver( bnx );
+      solve_and_check( bnx , inst , std::string( t ? "PBeFS, " : "own, " )
+                       + name );
+      nodes[ t ] = long( dynamic_cast< BranchAndXSolver * >( bnx )
+                         ->get_evaluated_nodes() );
+      destroy( inst );
+      }
+     std::cout << "  " << name << ": own " << nodes[ 0 ] << " nodes, PBeFS "
+               << nodes[ 1 ] << std::endl;
+     check( nodes[ 0 ] == nodes[ 1 ] , name + ": PBeFS evaluates " +
+            std::to_string( nodes[ 1 ] ) + " nodes, the own search " +
+            std::to_string( nodes[ 0 ] ) );
+     }
+
+ const char * method[] = { "BestFS" , "BestFSDive" };
+ for( const std::string t : { "sequential" , "shared" , "affinity" } )
+  for( bool max : { false , true } )
+   for( int m = 0 ; m < 2 ; ++m )
+    for( int p = 0 ; p < 2 ; ++p )
+     for( int ties = 0 ; ties < 2 ; ++ties ) {
+      auto inst = make( max ? 11 : 7 , max );
+      auto bnx = new_bnx( "InnerBSCfg-rounding.txt" );
+      set_int( bnx , "intTreeExplorer" , BranchAndXSolver::PBeFS );
+      set_str( bnx , "strPBeFSScheme" , t );
+      set_int( bnx , "intSolveMethod" , m ? BranchAndXSolver::BestFSDive
+                                          : BranchAndXSolver::BestFS );
+      set_int( bnx , "intBoundingProtocol" , p );
+      set_int( bnx , "intPBeFSLocality" , 1 );
+      set_int( bnx , "intPBeFSLocalityScan" , 4 );
+      set_int( bnx , "intPBeFSTiesByDepth" , ties );
+      bnx->set_par( bnx->dbl_par_str2idx( "dblPBeFSLocalityGap" ) , 0.5 );
+      inst.block->register_Solver( bnx );
+      solve_and_check( bnx , inst , "PBeFS " + t + ", locality, " +
+                       ( max ? "max, " : "min, " ) + method[ m ] +
+                       ( p ? ", lazy" : ", eager" ) +
+                       ( ties ? "" : ", ties by push" ) );
+      destroy( inst );
+      }
  }
 
 /*--------------------------------------------------------------------------*/
@@ -2064,6 +2135,11 @@ void test_parameters( void )
         "string parameter name round trip" );
  check( n_int == BranchAndXSolver::intLastBXSPar ,
         "number of int parameters" );
+ const int d = BranchAndXSolver::dblPBeFSLocalityGap;
+ check( bnx->dbl_par_str2idx( bnx->dbl_par_idx2str( d ) ) == d ,
+        "double parameter name round trip" );
+ check( bnx->get_num_dbl_par() == BranchAndXSolver::dblLastBXSPar ,
+        "number of double parameters" );
  const int vi = BranchAndXSolver::vintPBeFSRace;
  const int vs = BranchAndXSolver::vstrWorkerBlockSolverConfigurationFile;
  check( bnx->vint_par_str2idx( bnx->vint_par_idx2str( vi ) ) == vi ,
@@ -2081,6 +2157,11 @@ void test_parameters( void )
         "default intMaxNodes" );
  check( bnx->get_dflt_int_par( BranchAndXSolver::intTreeExplorer ) ==
         BranchAndXSolver::OwnExplorer , "default intTreeExplorer" );
+ check( ( get_int( bnx , "intPBeFSLocality" ) == 0 ) &&
+        ( get_int( bnx , "intPBeFSLocalityScan" ) == 16 ) &&
+        ( get_int( bnx , "intPBeFSTiesByDepth" ) == 1 ) &&
+        ( get_dbl( bnx , "dblPBeFSLocalityGap" ) == 0.25 ) ,
+        "defaults of the locality of PBeFS" );
 
  // a ComputeConfig sets them by name, the double ones included
  ComputeConfig cc;
@@ -2090,6 +2171,8 @@ void test_parameters( void )
  cc.dbl_pars.push_back( { "dblMaxTime" , 12.5 } );
  cc.dbl_pars.push_back( { "dblRelAcc" , 1e-9 } );
  cc.dbl_pars.push_back( { "dblAbsAcc" , 1e-7 } );
+ cc.dbl_pars.push_back( { "dblPBeFSLocalityGap" , 0.125 } );
+ cc.int_pars.push_back( { "intPBeFSLocality" , 1 } );
  cc.str_pars.push_back( { "strNameOfBlockSolverConfigurationFile" ,
                           "InnerBSCfg-rounding.txt" } );
  cc.vint_pars.push_back( { "vintPBeFSRace" , { BranchAndXSolver::DFS ,
@@ -2110,6 +2193,10 @@ void test_parameters( void )
  check( get_dbl( bnx , "dblMaxTime" ) == 12.5 , "dblMaxTime by name" );
  check( get_dbl( bnx , "dblRelAcc" ) == 1e-9 , "dblRelAcc by name" );
  check( get_dbl( bnx , "dblAbsAcc" ) == 1e-7 , "dblAbsAcc by name" );
+ check( get_dbl( bnx , "dblPBeFSLocalityGap" ) == 0.125 ,
+        "dblPBeFSLocalityGap by name" );
+ check( get_int( bnx , "intPBeFSLocality" ) == 1 ,
+        "intPBeFSLocality by name" );
  check( get_str( bnx , "strNameOfBlockSolverConfigurationFile" ) ==
         "InnerBSCfg-rounding.txt" , "the BlockSolverConfig file by name" );
  check( bnx->get_vint_par( vi ) == std::vector< int >{
@@ -2139,6 +2226,16 @@ void test_parameters( void )
  check( refused( "intSolveMethod" , 9 ) , "intSolveMethod = 9 accepted" );
  check( refused( "intBoundingProtocol" , -1 ) ,
         "intBoundingProtocol = -1 accepted" );
+ check( refused( "intPBeFSLocality" , 2 ) ,
+        "intPBeFSLocality = 2 accepted" );
+ bool negative = false;
+ try {
+  bnx->set_par( d , -1.0 );
+  }
+ catch( std::invalid_argument & ) {
+  negative = true;
+  }
+ check( negative , "dblPBeFSLocalityGap = -1 accepted" );
 
  // a missing BlockSolverConfig file is refused
  bool thrown = false;
@@ -2178,6 +2275,9 @@ void test_parameters( void )
         "intSolveMethod after the reset" );
  check( get_dbl( bnx , "dblMaxTime" ) == INF , "dblMaxTime after the reset"
         );
+ check( ( get_int( bnx , "intPBeFSLocality" ) == 0 ) &&
+        ( get_dbl( bnx , "dblPBeFSLocalityGap" ) == 0.25 ) ,
+        "the locality of PBeFS after the reset" );
  check( bnx->get_str_par( s ).empty() , "the file name after the reset" );
  check( bnx->get_vint_par( vi ).empty() && bnx->get_vstr_par( vs ).empty() ,
         "the vector parameters after the reset" );
@@ -2450,6 +2550,7 @@ int main( void )
   test_closed_form ,
   test_strategies ,
   test_tree_explorer ,
+  test_pbefs_locality ,
   test_maximization ,
   test_best_estimate ,
   test_usable_partial_results ,

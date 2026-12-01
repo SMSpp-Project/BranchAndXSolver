@@ -73,6 +73,12 @@ The cases are:
 - the same strategies and protocols, in both senses, with the tree explored
   by the branch-and-bound of PBeFS (`intTreeExplorer`), and a node
   budget stopping it;
+- the scheme `sequential` of PBeFS with one worker against the own
+  best-first search, in both senses, under both bounding protocols, with and
+  without the heuristic: both have to evaluate the same number of nodes;
+  and the selection by locality of PBeFS (`intPBeFSLocality`) by the
+  schemes `sequential`, `shared` and `affinity`, with the ties of the open
+  nodes by the depth or by the push alone, which has to give the optimum;
 - the rounding heuristic, whose incumbent is the solution written back;
 - an empty box and a box with no integer point (whose relaxation is not
   empty), both infeasible, with both bounds at the infinity of the sense;

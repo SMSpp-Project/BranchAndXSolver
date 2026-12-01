@@ -310,7 +310,17 @@ class BranchAndXSolver : public Solver {
   intPBeFSBudget ,                  ///< the spawn budget of PBeFS
   intPBeFSSplitShared ,             ///< the SelfSplit of PBeFS shares
   intPBeFSRaceNodes ,               ///< the nodes of a racer of PBeFS
+  intPBeFSLocality ,                ///< the selection by locality of PBeFS
+  intPBeFSLocalityScan ,            ///< the nodes it looks at
+  intPBeFSTiesByDepth ,             ///< the ties of PBeFS by the depth
   intLastBXSPar                     ///< first allowed new int parameter
+  };
+
+ /// public enum for the double algorithmic parameters
+
+ enum dbl_par_type_BXS {
+  dblPBeFSLocalityGap = dblLastAlgPar ,  ///< the window of the locality
+  dblLastBXSPar                     ///< first allowed new double parameter
   };
 
  /// public enum for the vector-of-int algorithmic parameters
@@ -521,6 +531,23 @@ class BranchAndXSolver : public Solver {
   * - intPBeFSRaceNodes [0]: the nodes that each racer of PBeFS evaluates at
   *   most [see vintPBeFSRace]; <= 0 means the default of PBeFS.
   *
+  * - intPBeFSLocality [0]: if 1, the selection by locality of PBeFS, in
+  *   the best-first searches and in the extractions of BestFSDive of the
+  *   schemes sequential, shared and affinity: a worker extracts, among the
+  *   open nodes whose bound is within a window of the best one [see
+  *   dblPBeFSLocalityGap], the one whose path from the node it evaluated
+  *   last has the fewest Changes; with 0 the selection is by the bound
+  *   alone. Any other value throws std::invalid_argument.
+  *
+  * - intPBeFSLocalityScan [16]: the most open nodes, taken in the order of
+  *   the selection, that the selection by locality looks at; <= 0 means 1.
+  *
+  * - intPBeFSTiesByDepth [1]: if not 0, the ties of the order of the open
+  *   nodes of PBeFS go to the deeper node and then to the last pushed, so
+  *   that the scheme sequential with one worker evaluates the nodes of the
+  *   best-first search of this class; with 0 they go to the last pushed
+  *   alone. Breadth-first takes the first pushed whatever this value.
+  *
   * The inherited intMaxThread [0] sets the number of workers of the
   * parallel tree exploration [see ParallelDFSSolve(); <= 1 = serial; the
   * base Solver classes do not store it, so it is stored here]. The inherited
@@ -574,6 +601,18 @@ class BranchAndXSolver : public Solver {
    case( intPBeFSRaceNodes ):
     pbefsRaceNodes = std::max( 0 , value );
     break;
+   case( intPBeFSLocality ):
+    if( ( value < 0 ) || ( value > 1 ) )
+     throw( std::invalid_argument( "BranchAndXSolver::set_par: "
+            "invalid intPBeFSLocality" ) );
+    pbefsLocality = ( value != 0 );
+    break;
+   case( intPBeFSLocalityScan ):
+    pbefsLocalityScan = std::max( 1 , value );
+    break;
+   case( intPBeFSTiesByDepth ):
+    pbefsTiesByDepth = ( value != 0 );
+    break;
    default:
     Solver::set_par( par , value );
    }
@@ -600,7 +639,14 @@ class BranchAndXSolver : public Solver {
   *   against it until a better solution is found; if none is, compute()
   *   returns kCutOff with no solution, and get_lb() (get_ub() when
   *   maximizing) gives the cutoff. A change of it discards the tree retained
-  *   for reoptimization, which may have been pruned against the old one. */
+  *   for reoptimization, which may have been pruned against the old one.
+  *
+  * - dblPBeFSLocalityGap [0.25]: the width of the window of the selection
+  *   by locality of PBeFS [see intPBeFSLocality], as a fraction of the gap
+  *   between the incumbent and the best bound of the open nodes, which are
+  *   all in the window while there is no incumbent; 0 leaves only the
+  *   nodes of the best bound, whose ties go by the Changes. A negative
+  *   value throws std::invalid_argument. */
 
  void set_par( idx_type par , double value ) override {
   switch( par ) {
@@ -622,6 +668,12 @@ class BranchAndXSolver : public Solver {
     if( value != lwCutOff )
      changes = Modification::eModAll;
     lwCutOff = value;
+    break;
+   case( dblPBeFSLocalityGap ):
+    if( ! ( value >= 0 ) )
+     throw( std::invalid_argument( "BranchAndXSolver::set_par: "
+            "invalid dblPBeFSLocalityGap" ) );
+    pbefsLocalityGap = value;
     break;
    default:
     Solver::set_par( par , value );
@@ -905,6 +957,10 @@ class BranchAndXSolver : public Solver {
   return( idx_type( intLastBXSPar ) );
   }
 
+ [[nodiscard]] idx_type get_num_dbl_par( void ) const override {
+  return( idx_type( dblLastBXSPar ) );
+  }
+
  [[nodiscard]] idx_type get_num_str_par( void ) const override {
   return( idx_type( strLastBXSPar ) );
   }
@@ -931,8 +987,17 @@ class BranchAndXSolver : public Solver {
    case( intPBeFSBudget ):               return( 0 );
    case( intPBeFSSplitShared ):          return( 0 );
    case( intPBeFSRaceNodes ):            return( 0 );
+   case( intPBeFSLocality ):             return( 0 );
+   case( intPBeFSLocalityScan ):         return( 16 );
+   case( intPBeFSTiesByDepth ):          return( 1 );
    }
   return( Solver::get_dflt_int_par( par ) );
+  }
+
+ [[nodiscard]] double get_dflt_dbl_par( idx_type par ) const override {
+  if( par == dblPBeFSLocalityGap )
+   return( 0.25 );
+  return( Solver::get_dflt_dbl_par( par ) );
   }
 
  [[nodiscard]] const std::vector< int > & get_dflt_vint_par( idx_type par )
@@ -979,6 +1044,9 @@ class BranchAndXSolver : public Solver {
    case( intPBeFSBudget ):               return( pbefsBudget );
    case( intPBeFSSplitShared ):          return( pbefsSplitShared ? 1 : 0 );
    case( intPBeFSRaceNodes ):            return( pbefsRaceNodes );
+   case( intPBeFSLocality ):             return( pbefsLocality ? 1 : 0 );
+   case( intPBeFSLocalityScan ):         return( pbefsLocalityScan );
+   case( intPBeFSTiesByDepth ):          return( pbefsTiesByDepth ? 1 : 0 );
    }
   return( Solver::get_int_par( par ) );
   }
@@ -1004,6 +1072,7 @@ class BranchAndXSolver : public Solver {
    case( dblAbsAcc ):  return( absAcc );
    case( dblUpCutOff ): return( upCutOff );
    case( dblLwCutOff ): return( lwCutOff );
+   case( dblPBeFSLocalityGap ): return( pbefsLocalityGap );
    }
   return( Solver::get_dbl_par( par ) );
   }
@@ -1041,7 +1110,20 @@ class BranchAndXSolver : public Solver {
    return( intPBeFSSplitShared );
   if( name == "intPBeFSRaceNodes" )
    return( intPBeFSRaceNodes );
+  if( name == "intPBeFSLocality" )
+   return( intPBeFSLocality );
+  if( name == "intPBeFSLocalityScan" )
+   return( intPBeFSLocalityScan );
+  if( name == "intPBeFSTiesByDepth" )
+   return( intPBeFSTiesByDepth );
   return( Solver::int_par_str2idx( name ) );
+  }
+
+ [[nodiscard]] idx_type dbl_par_str2idx( const std::string & name )
+  const override {
+  if( name == "dblPBeFSLocalityGap" )
+   return( dblPBeFSLocalityGap );
+  return( Solver::dbl_par_str2idx( name ) );
   }
 
  [[nodiscard]] idx_type str_par_str2idx( const std::string & name )
@@ -1079,10 +1161,22 @@ class BranchAndXSolver : public Solver {
                                       "intPBeFSSpawnDepth" ,
                                       "intPBeFSBudget" ,
                                       "intPBeFSSplitShared" ,
-                                      "intPBeFSRaceNodes" };
+                                      "intPBeFSRaceNodes" ,
+                                      "intPBeFSLocality" ,
+                                      "intPBeFSLocalityScan" ,
+                                      "intPBeFSTiesByDepth" };
   if( ( idx >= intSolveMethod ) && ( idx < intLastBXSPar ) )
    return( pars[ idx - intSolveMethod ] );
   return( Solver::int_par_idx2str( idx ) );
+  }
+
+ [[nodiscard]] const std::string & dbl_par_idx2str( idx_type idx )
+  const override {
+  if( idx == dblPBeFSLocalityGap ) {
+   static const std::string par = "dblPBeFSLocalityGap";
+   return( par );
+   }
+  return( Solver::dbl_par_idx2str( idx ) );
   }
 
  [[nodiscard]] const std::string & str_par_idx2str( idx_type idx )
@@ -1659,6 +1753,14 @@ class BranchAndXSolver : public Solver {
  bool pbefsSplitShared = false;  ///< see intPBeFSSplitShared
 
  int pbefsRaceNodes = 0;   ///< see intPBeFSRaceNodes
+
+ bool pbefsLocality = false;    ///< see intPBeFSLocality
+
+ int pbefsLocalityScan = 16;    ///< see intPBeFSLocalityScan
+
+ bool pbefsTiesByDepth = true;  ///< see intPBeFSTiesByDepth
+
+ double pbefsLocalityGap = 0.25;  ///< see dblPBeFSLocalityGap
 
  std::vector< int > pbefsRace;  ///< see vintPBeFSRace
 

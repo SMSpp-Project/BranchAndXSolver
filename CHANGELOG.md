@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- the parameters `intPBeFSLocality`, `dblPBeFSLocalityGap` and
+  `intPBeFSLocalityScan`, the selection by locality of PBeFS, by which a
+  worker of the schemes `sequential`, `shared` and `affinity` extracts,
+  among the open nodes whose bound is within a window of the best one, the
+  one whose path from its last node has the fewest Changes (off by default,
+  the window a quarter of the gap and 16 nodes looked at when on), and
+  `intPBeFSTiesByDepth` [1], by which the ties of the open nodes of PBeFS go
+  to the deeper node, as in the own best-first search; the scheme
+  `affinity` of PBeFS can be named by `strPBeFSScheme`
+
 - the new event `eEveryNode` of `BranchAndXSolver` is called by the serial
   exploration at each node evaluated, branched, or closed when extracted, and
   `get_node_step()` gives its id, father, depth, relaxation bound, the
@@ -43,6 +53,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- PBeFS is at the commit 48e5e2e, whose ties of the open nodes go to the
+  deeper node and then to the last pushed, where they went to the last
+  pushed alone (`intPBeFSTiesByDepth` = 0)
+
 - the default of `strPBeFSScheme` is `stealing`, where it was `shared`: on
   the knapsacks, whose nodes are cheap and whose moves along the tree
   dominate, each worker keeping to its own subtree was about three times as
@@ -75,6 +89,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `kLowPrecision`)
 
 ### Fixed
+
+- the value of a feasible solution that the eager evaluation of a child
+  finds is given with the child to the branch-and-bound of PBeFS, which
+  offers it to its incumbent at once: before, the incumbent of PBeFS waited
+  for the child to be extracted, and the best-first search evaluated every
+  open node of a smaller bound first (2991 nodes rather than 1763 on a
+  generalized assignment); the scheme `sequential` with one worker now
+  evaluates the nodes of the own best-first search
 
 - an inner Solver that throws during the exploration leaves none of the
   Changes of the nodes on the Block: the inner Solver are taken back to the

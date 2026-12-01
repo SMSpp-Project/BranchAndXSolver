@@ -41,6 +41,8 @@
 #include <condition_variable>
 #include <exception>
 #include <mutex>
+#include <optional>
+#include <type_traits>
 
 #include "BranchAndXSolver.h"
 
@@ -1072,8 +1074,10 @@ class BXWorker {
   }
 
  /// the children of the evaluated node n, evaluated now with the eager
- /// protocol (and then given only if they survive), the first branch
- /// given last when the open set is a stack
+ /// protocol (and then given only if they survive, with the value of the
+ /// feasible solution their evaluation has found, if any, which PBeFS
+ /// offers to its incumbent at once), the first branch given last when
+ /// the open set is a stack
  template< class F >
  void branch( const BXNode & n , F && f ) {
   std::vector< std::shared_ptr< BXLink > > kids;
@@ -1099,7 +1103,15 @@ class BXWorker {
    std::reverse( kids.begin() , kids.end() );
   for( auto & k : kids ) {
    const double b = f_c.sign() * k->bound;
-   f( BXNode( std::move( k ) ) , b );
+   if constexpr( std::is_invocable_v< F & , BXNode , double ,
+                                      std::optional< double > > ) {
+    std::optional< double > v;
+    if( ! std::isnan( k->found ) )
+     v = f_c.sign() * k->found;
+    f( BXNode( std::move( k ) ) , b , v );
+    }
+   else
+    f( BXNode( std::move( k ) ) , b );
    }
   }
 
@@ -1256,6 +1268,26 @@ struct BXTree {
    e = c.minimizing ? std::max( n->estimate , n->bound )
                     : std::min( n->estimate , n->bound );
   return( c.sign() * e );
+  }
+
+ /// the cost of moving the Solver from the parent of n to n and back:
+ /// the Changes of the edge, those in a GroupChange counted one by one
+ [[nodiscard]] double move_cost( const node_type & n ) const {
+  return( double( change_count( n->change.get() ) ) );
+  }
+
+ private:
+
+ static std::size_t change_count( const Change * c ) {
+  if( ! c )
+   return( 0 );
+  const auto g = dynamic_cast< const GroupChange * >( c );
+  if( ! g )
+   return( 1 );
+  std::size_t k = 0;
+  for( const Change * s : g->sub_Changes() )
+   k += change_count( s );
+  return( k );
   }
 
  };  // end( struct( BXTree ) )
@@ -2641,6 +2673,10 @@ int BranchAndXSolver::PBeFSSolve( std::mutex & globalMutex , int K )
  if( pbefsBudget > 0 )
   o.budget = std::uint64_t( pbefsBudget );
  o.split_shared = pbefsSplitShared;
+ o.ties_by_depth = pbefsTiesByDepth;
+ o.locality.select = pbefsLocality;
+ o.locality.gap = pbefsLocalityGap;
+ o.locality.scan = std::size_t( pbefsLocalityScan );
  if( start_incumbent() != no_incumbent() )
   o.incumbent = c.sign() * start_incumbent();
 
