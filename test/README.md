@@ -49,7 +49,8 @@ relaxation and the heuristic), `InnerBSCfg-estimate.txt` and
 tester reads from this directory.
 
 Additional test solvers provide controlled return codes, missing bounds or
-solutions, inconsistent certificates, and failures at the root or a child.
+solutions, inconsistent certificates, failures at the root or a child, and
+an exception thrown by `compute()` at a given call.
 They let the regressions check the behavior of `BranchAndXSolver` independently
 of a particular external optimization library.
 
@@ -165,6 +166,7 @@ The additional configurations, read from this directory, are:
 | [InnerBSCfg-near-bound.txt](InnerBSCfg-near-bound.txt) | Closing within tolerance must retain the computed bound. |
 | [InnerBSCfg-parallel-partial.txt](InnerBSCfg-parallel-partial.txt) | Bound-only results retain their bounds and the first unresolved status. |
 | [InnerBSCfg-partial.txt](InnerBSCfg-partial.txt) | Return-code boundaries, missing bounds or solutions, sufficiently advanced results, and resumption. |
+| [InnerBSCfg-throw.txt](InnerBSCfg-throw.txt) | An inner Solver that throws, at the root or deeper, serially, in the re-seeding of a retained tree and in PBeFS, must leave none of the Changes of the nodes on the `Block`, and the next solve must find the optimum. |
 | [InnerBSCfg-time-probe.txt](InnerBSCfg-time-probe.txt) | Propagated time limits, restoration of the original limit, and no stale result extraction after an expired budget. |
 
 ## Parallelism covered

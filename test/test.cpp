@@ -34,14 +34,17 @@
  *   estimates of the two children and at times gives none;
  *
  * - BoxUnresolved, which models an advanced partial inner result at every
- *   third compute() and certifies its bound and branching information as kOK.
+ *   third compute() and certifies its bound and branching information as kOK;
+ *
+ * - BoxThrow, the BoxRelaxation whose compute() throws at a given call.
  *
  * The inner Solver are given to BranchAndXSolver by the BlockSolverConfig
  * in InnerBSCfg.txt (the relaxation alone), InnerBSCfg-rounding.txt (the
  * relaxation and the heuristic), InnerBSCfg-estimate.txt and
  * InnerBSCfg-wrong-estimate.txt (the relaxations with the estimates) and
- * InnerBSCfg-unresolved.txt (the inconclusive relaxation), read from the
- * working directory.
+ * InnerBSCfg-unresolved.txt (the inconclusive relaxation) and
+ * InnerBSCfg-throw.txt (the relaxation that throws), read from the working
+ * directory.
  *
  * The test needs nothing but the core, so that the CI of BranchAndXSolver
  * builds this module alone. The relaxation acts on the Block rather than on
@@ -67,6 +70,7 @@
 #include <memory>
 #include <random>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <tuple>
@@ -311,6 +315,24 @@ class BoxLogFailure : public BoxRelaxation
  };
 
 SMSpp_insert_in_factory_cpp_0( BoxLogFailure );
+
+/// the BoxRelaxation whose compute() throws at the call that the test asks
+class BoxThrow : public BoxRelaxation
+{
+ public:
+ int compute( bool changedvars = true ) override {
+  if( ++n_calls == throw_at )
+   throw( std::runtime_error( "BoxThrow::compute: injected failure" ) );
+  return( BoxRelaxation::compute( changedvars ) );
+  }
+ static inline int throw_at = 0;  ///< the compute() that throws, 0 if none
+ static inline int n_calls = 0;   ///< the compute() so far
+
+ private:
+ SMSpp_insert_in_factory_h;
+ };
+
+SMSpp_insert_in_factory_cpp_0( BoxThrow );
 
 /*--------------------------------------------------------------------------*/
 /*---------------------------- CLASS BoxRounding ---------------------------*/
@@ -1933,6 +1955,98 @@ void test_parallel_no_copy( void )
  }
 
 /*--------------------------------------------------------------------------*/
+/// an inner Solver that throws in the middle of the tree: compute() throws
+/// its exception, the Block is left with the bounds it had, with none of
+/// the Changes of the nodes, the BranchAndXSolver is not locked, and the
+/// next solve finds the optimum; at the root, at a child and deeper, by
+/// every strategy under both bounding protocols, in the re-seeding of a
+/// retained tree, and in the branch-and-bound of PBeFS
+
+void test_inner_exception( void )
+{
+ std::cout << "an inner Solver that throws" << std::endl;
+ const auto throwing = []( Solver * bnx , Instance & inst , int at ,
+                           const std::string & name ) {
+  BoxThrow::n_calls = 0;
+  BoxThrow::throw_at = at;
+  bool threw = false;
+  try {
+   bnx->compute();
+   }
+  catch( const std::runtime_error & ) {
+   threw = true;
+   }
+  BoxThrow::throw_at = 0;
+  check( threw , name + ": the exception did not reach the caller" );
+  bool intact = true;
+  for( std::size_t i = 0 ; i < inst.data.size() ; ++i )
+   intact &= ( ( *inst.box )[ i ].get_lhs() == inst.data[ i ].l ) &&
+             ( ( *inst.box )[ i ].get_rhs() == inst.data[ i ].u );
+  check( intact , name + ": the Changes of a node are left on the Block" );
+  bool unlocked = false;
+  std::thread probe( [ & ] {
+   unlocked = bnx->try_lock();
+   if( unlocked )
+    bnx->unlock();
+   } );
+  probe.join();
+  check( unlocked , name + ": Solver left locked" );
+  };
+ const char * method[] = { "DFS" , "BFS" , "BestFS" , "BestFSDive" ,
+                          "BestEstimate" };
+
+ // serial explorations
+ for( int m = 0 ; m < 5 ; ++m )
+  for( int p = 0 ; p < 2 ; ++p )
+   for( int at : { 1 , 2 , 6 } ) {
+    const std::string name = std::string( "throw, " ) + method[ m ] +
+                             ( p ? ", lazy" : ", eager" ) + ", call " +
+                             std::to_string( at );
+    auto inst = make( 7 , false );
+    auto bnx = new_bnx( "InnerBSCfg-throw.txt" );
+    set_int( bnx , "intSolveMethod" , m );
+    set_int( bnx , "intBoundingProtocol" , p );
+    inst.block->register_Solver( bnx );
+    throwing( bnx , inst , at , name );
+    solve_and_check( bnx , inst , name + ", solved again" );
+    destroy( inst );
+    }
+
+ // the re-seeding of a retained tree, whose first compute() is at a node
+ // of the frontier
+ {
+  auto inst = make( 7 , false );
+  auto bnx = new_bnx( "InnerBSCfg-throw.txt" );
+  set_int( bnx , "intReoptimize" , 1 );
+  inst.block->register_Solver( bnx );
+  solve_and_check( bnx , inst , "throw, retained tree" );
+  for( int i : { 0 , 3 } ) {
+   inst.data[ i ].b += 5;
+   inst.f->modify_term( i , inst.data[ i ].b , inst.data[ i ].q );
+   }
+  throwing( bnx , inst , 1 , "throw, re-seeding" );
+  solve_and_check( bnx , inst , "throw, re-seeding, solved again" );
+  destroy( inst );
+  }
+
+ // the branch-and-bound of PBeFS, one worker only [see
+ // test_tree_explorer()]
+ for( const std::string t : { "sequential" , "shared" , "stealing" } )
+  for( int at : { 1 , 2 , 6 } ) {
+   const std::string name = "throw, PBeFS " + t + ", call " +
+                            std::to_string( at );
+   auto inst = make( 7 , false );
+   auto bnx = new_bnx( "InnerBSCfg-throw.txt" );
+   set_int( bnx , "intTreeExplorer" , BranchAndXSolver::PBeFS );
+   set_str( bnx , "strPBeFSScheme" , t );
+   inst.block->register_Solver( bnx );
+   throwing( bnx , inst , at , name );
+   solve_and_check( bnx , inst , name + ", solved again" );
+   destroy( inst );
+   }
+ }
+
+/*--------------------------------------------------------------------------*/
 /// the parameters: names, defaults, ComputeConfig, invalid values
 
 void test_parameters( void )
@@ -2347,6 +2461,7 @@ int main( void )
   test_heuristics_only ,
   test_leaf_bound ,
   test_tree_log ,
+  test_inner_exception ,
   test_limits ,
   test_parameters ,
   test_detach_reattach ,

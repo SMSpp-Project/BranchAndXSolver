@@ -76,6 +76,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- an inner Solver that throws during the exploration leaves none of the
+  Changes of the nodes on the Block: the inner Solver are taken back to the
+  root and the tree is deleted before the exception goes on, in the serial
+  explorations (the re-seeding of a retained frontier included) and in the
+  ramp-up of the parallel depth-first one, where the Block was left at the
+  node and a Solver computed on it afterwards saw a restricted problem,
+  e.g., a lower bound above the optimum; in the workers of the parallel
+  depth-first exploration and in the parallel evaluation of the Solver of a
+  node, the exception of one stops the others and is thrown by `compute()`
+  once they are all back, where it ended the program
+
 - a leaf of the exploration, of which the brancher gives no Change, bounds
   the region it closes: its bound joins those of the fenced nodes, in the
   serial exploration, in the ramp-up and in the workers of the parallel
