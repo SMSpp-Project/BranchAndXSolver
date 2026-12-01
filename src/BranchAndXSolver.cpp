@@ -39,6 +39,8 @@
 #include <thread>
 #include <functional>
 #include <condition_variable>
+#include <cstdint>
+#include <unordered_map>
 #include <exception>
 #include <mutex>
 
@@ -53,6 +55,8 @@
 #include "FRealObjective.h"
 
 #include "LinearFunction.h"
+
+#include "OneVarConstraint.h"
 
 #include "Objective.h"
 
@@ -920,13 +924,24 @@ namespace {
 
 namespace PB = PBeFS_di_unipi_it;
 
+/// the bounds of a ColVariable at a node [see BXLink::box]
+
+struct BXBound {
+ std::uint32_t j;                               ///< the ColVariable
+ double l;                                      ///< its lower bound
+ double u;                                      ///< its upper bound
+ };
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -*/
 /// a node of the tree for the branch-and-bound of PBeFS
 /** The Change that generates the node from its parent, the node of the
  * parent and the depth; its evaluation (the relaxation bound, whether it is
  * pruned, i.e., infeasible or fenced, and its branching Changes) is filled
  * once by the worker that evaluates it, before the node is handed to any
  * other worker. The Changes are plain data, applied by the Solver of any
- * worker [see ParallelDFSSolve()]. */
+ * worker [see ParallelDFSSolve()]. With the tree kept, the node also keeps
+ * the bounds of the ColVariable over its subset as they were when it was
+ * evaluated [see BXBoxes]. */
 
 struct BXLink {
  std::shared_ptr< Change > change;              ///< from the parent
@@ -946,6 +961,12 @@ struct BXLink {
  /// sense of the Block, NaN if none, and the solution
  double found = std::numeric_limits< double >::quiet_NaN();
  std::unique_ptr< Solution > solution;          ///< that solution
+ /// the bounds of the ColVariable [see BXBoxes] that differ from those of
+ /// the parent, or all the finite ones if full, as they were when the node
+ /// was evaluated, at the solve epoch (-1 if never)
+ std::vector< BXBound > box;
+ bool full = false;                             ///< box is not a difference
+ long epoch = -1;                               ///< when box was read
  };
 
 /*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -*/
@@ -994,12 +1015,87 @@ struct BXNode {
   c->branches = l->branches;
   c->estimates = l->estimates;
   c->found = l->found;
+  c->box = l->box;
+  c->full = l->full;
+  c->epoch = l->epoch;
   if( l->solution )
    c->solution.reset( l->solution->clone() );
   return( c );
   }
 
  };  // end( struct( BXNode ) )
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -*/
+/// the OneVarConstraint of a Block and of the Blocks in it, which bound
+/// their ColVariable, numbered in the order in which they first come, the
+/// same in a copy of the Block
+
+struct BXBoxes {
+
+ using Box = std::vector< std::pair< double , double > >;
+
+ explicit BXBoxes( Block * b ) { add( b ); }
+
+ /// the number of the ColVariable
+ [[nodiscard]] std::uint32_t size( void ) const {
+  return( std::uint32_t( index.size() ) );
+  }
+
+ /// the bounds of the ColVariable now, by the OneVarConstraint that are
+ /// not relaxed
+ void read( Box & v ) const {
+  v.assign( size() , { - Inf< double >() , Inf< double >() } );
+  for( const auto & [ c , j ] : cons )
+   if( ! c->is_relaxed() ) {
+    v[ j ].first = std::max( v[ j ].first , double( c->get_lhs() ) );
+    v[ j ].second = std::min( v[ j ].second , double( c->get_rhs() ) );
+    }
+  }
+
+ /// the OneVarConstraint and the number of their ColVariable
+ std::vector< std::pair< OneVarConstraint * , std::uint32_t > > cons;
+ /// the number of each ColVariable
+ std::unordered_map< const Variable * , std::uint32_t > index;
+
+ private:
+
+ void add( Block * b ) {
+  b->for_each_constraint_group( [ & ]( const BaseGroup & g ) {
+   g.for_each_as< OneVarConstraint >( [ & ]( OneVarConstraint & c ) {
+    if( auto v = c.get_active_var( 0 ) ) {
+     const auto [ it , added ] = index.emplace( v , size() );
+     cons.emplace_back( & c , it->second );
+     }
+    } );
+   } );
+  for( auto n : b->get_nested_Blocks() )
+   add( n );
+  }
+
+ };  // end( struct( BXBoxes ) )
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -*/
+/// the bounds of the ColVariable j over the subset of the node n, those of
+/// the nearest node evaluated among n and its ancestors, if this was
+/// evaluated at an epoch not before valid; nothing otherwise
+
+std::optional< std::pair< double , double > > box_of( const BXLink * n ,
+                                                      std::uint32_t j ,
+                                                      long valid )
+{
+ while( n && ( n->epoch < 0 ) )
+  n = n->parent.get();
+ if( ( ! n ) || ( n->epoch < valid ) )
+  return( std::nullopt );
+ for( ; n ; n = n->parent.get() ) {
+  for( const auto & b : n->box )
+   if( b.j == j )
+    return( std::make_pair( b.l , b.u ) );
+  if( n->full )
+   return( std::make_pair( - Inf< double >() , Inf< double >() ) );
+  }
+ return( std::nullopt );
+ }
 
 /*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -*/
 /// what the workers share: the data of the BranchAndXSolver
@@ -1039,6 +1135,11 @@ struct BXContext {
  /// search, and a node fenced by the bound or by a cutoff is given with
  /// its bound rather than as infeasible
  bool keep = false;
+ /// with keep, the OneVarConstraint of the Block of each worker, whose
+ /// bounds an evaluated node keeps [see BXLink::box]
+ std::vector< const BXBoxes * > boxes;
+ long epoch = 0;                         ///< the epoch of this solve
+ long valid = 0;                         ///< the first with this numbering
 
  /// the sign that turns a value of the Block into one to minimize
  [[nodiscard]] double sign( void ) const { return( minimizing ? 1 : -1 ); }
@@ -1065,7 +1166,9 @@ class BXWorker {
  BXWorker( BXWorker && w ) noexcept
   : f_c( w.f_c ) , f_i( w.f_i ) , f_solvers( std::move( w.f_solvers ) ) ,
     v_path( std::move( w.v_path ) ) , f_best( w.f_best ) ,
-    f_sol( w.f_sol ) , f_cell( w.f_cell.load() ) {
+    f_sol( w.f_sol ) , f_cell( w.f_cell.load() ) ,
+    f_box( std::move( w.f_box ) ) , f_now( std::move( w.f_now ) ) ,
+    f_boxAt( std::move( w.f_boxAt ) ) {
   w.v_path.clear();
   w.f_sol = nullptr;
   }
@@ -1141,6 +1244,8 @@ class BXWorker {
  // Changes while the Solver are on it
  void evaluate_here( const std::shared_ptr< BXLink > & n ) {
   move_to( n );
+  if( f_c.keep && ( f_i < f_c.boxes.size() ) )
+   record( n );
   f_c.evaluated.fetch_add( 1 , std::memory_order_relaxed );
   // a node evaluated again under changed data [see stale()] forgets the
   // solution of its previous evaluation
@@ -1216,6 +1321,49 @@ class BXWorker {
    }
   }
 
+ // keeps in n the bounds of the ColVariable in the Block, which is in the
+ // state of n, that differ from those of its parent (all of them at the
+ // root, or when the parent has none of this numbering)
+ void record( const std::shared_ptr< BXLink > & n ) {
+  const auto & b = * f_c.boxes[ f_i ];
+  b.read( f_now );
+  const BXLink * p = n->parent.get();
+  n->full = ( ! p ) || ( ! base( p ) );
+  n->box.clear();
+  n->epoch = f_c.epoch;
+  const auto none = std::make_pair( - Inf< double >() , Inf< double >() );
+  for( std::uint32_t j = 0 ; j < f_now.size() ; ++j )
+   if( f_now[ j ] != ( n->full ? none : f_box[ j ] ) )
+    n->box.push_back( { j , f_now[ j ].first , f_now[ j ].second } );
+  f_box.swap( f_now );
+  f_boxAt = n;
+  }
+
+ // puts in f_box the bounds at p, from the node of the last record() or
+ // along the path from the nearest full node; false if a node of the path
+ // is of another numbering
+ bool base( const BXLink * p ) {
+  if( f_boxAt.get() == p )
+   return( true );
+  std::vector< const BXLink * > up;
+  for( auto x = p ; x ; x = x->parent.get() ) {
+   if( x->epoch < f_c.valid )
+    return( false );
+   up.push_back( x );
+   if( x->full )
+    break;
+   }
+  if( up.empty() || ( ! up.back()->full ) )
+   return( false );
+  f_box.assign( f_c.boxes[ f_i ]->size() ,
+                { - Inf< double >() , Inf< double >() } );
+  for( auto it = up.rbegin() ; it != up.rend() ; ++it )
+   for( const auto & b : ( *it )->box )
+    if( b.j < f_box.size() )
+     f_box[ b.j ] = { b.l , b.u };
+  return( true );
+  }
+
  // moves the Solver from their node to n (nullptr is the root): up to the
  // deepest common ancestor by the undo Changes, then down by the Changes,
  // the first Solver giving the undo Change [see moveBetweenNodes()]; the
@@ -1270,6 +1418,10 @@ class BXWorker {
  double f_best;
  Solution * f_sol = nullptr;
  std::atomic< double > f_cell;
+ /// the bounds of the ColVariable at the node f_boxAt [see record()], and
+ /// those read now
+ BXBoxes::Box f_box , f_now;
+ std::shared_ptr< BXLink > f_boxAt;
 
  };  // end( class( BXWorker ) )
 
@@ -1347,6 +1499,16 @@ struct BXKept {
  double value = std::numeric_limits< double >::quiet_NaN();
  /// whether objective_value() gives the value of the incumbent
  bool evaluable = false;
+ long epoch = 0;                    ///< the solves after the first one
+ long valid = 0;                    ///< the first epoch of the numbering
+ std::uint32_t tracked = 0;         ///< ColVariable numbered [see BXBoxes]
+ std::size_t bounding = 0;          ///< ... and their OneVarConstraint
+ /// for each ColVariable, the epoch from which the bounds read at the
+ /// nodes still hold: that of the last re-solve whose changes may have
+ /// widened its bounds, which may widen those of the nodes too
+ std::vector< long > grown;
+ /// the tests of the events of the last re-solve that were false
+ std::atomic< std::size_t > excluded{ 0 };
 
  };  // end( struct( BXKept ) )
 
@@ -1447,39 +1609,150 @@ void revalue( BXKept & kept , const std::vector< sp_Mod > & told ,
  }
 
 /*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -*/
-/// tells the kept tree inc what a Modification that it survives changes
-/// [see BranchAndXSolver::keeps_tree()], c being its ModConcern, in a
-/// search that minimizes the objective of the Block if minimizing and
-/// maximizes it otherwise; every test is empty, i.e., true on every node
+/// what a re-solve tells the tree kept: the bounds of the ColVariable in
+/// the Block now, the epoch of the re-solve, the sense of the Block and the
+/// ColVariable whose bounds the Modification told so far may have widened
 
-void tell( PB::IncrementalBranchAndBound< BXTree > & inc ,
-           Modification::ModConcern c , bool minimizing )
+struct BXBatch {
+
+ BXKept & kept;                       ///< the tree kept
+ const BXBoxes & boxes;               ///< of the Block
+ BXBoxes::Box now;                    ///< the bounds now
+ long epoch;                          ///< of the re-solve
+ bool minimizing;                     ///< the sense of the Block
+ std::vector< bool > grown;           ///< those widened in this batch
+ bool all = false;                    ///< any may have widened
+
+ /// the first epoch at which the bounds of j read at a node still hold
+ [[nodiscard]] long valid( std::uint32_t j ) const {
+  return( std::max( kept.valid , ( all || grown[ j ] ) ? epoch
+                                                       : kept.grown[ j ] ) );
+  }
+
+ };  // end( struct( BXBatch ) )
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -*/
+/// tells the tree kept what the Modification m, which it survives [see
+/// BranchAndXSolver::keeps_tree()], changes: by its ModConcern, the
+/// region and the objective; a restriction of the bounds of a ColVariable
+/// concerns only the nodes whose bounds of it are not within the new
+/// ones, a change of the Objective by a constant moves the bounds of all
+/// the nodes by it, and one of the coefficients of a LinearFunction by
+/// \f$ \sum_j \min\{ d_j l_j , d_j u_j \} \f$ over the bounds of the
+/// node; the bounds of a node are those read when it was evaluated, as
+/// long as no change since may have widened them [see BXBatch::valid()];
+/// any other test is empty, i.e., true on every node
+
+void tell( BXBatch & b , const Modification & m )
 {
  using Inc = PB::IncrementalBranchAndBound< BXTree >;
+ auto & inc = b.kept.inc;
+ const auto c = m.changes();
  const bool shrink = Modification::may_shrink_region( c );
  const bool grow = Modification::may_grow_region( c );
+
+ // the ColVariable whose bounds m changes, if it is of a OneVarConstraint
+ std::optional< std::uint32_t > j;
+ const auto cm = dynamic_cast< const ConstraintMod * >( & m );
+ const auto oc = cm ? dynamic_cast< OneVarConstraint * >( cm->constraint() )
+                    : nullptr;
+ if( oc )
+  if( auto it = b.boxes.index.find( oc->get_active_var( 0 ) ) ;
+      it != b.boxes.index.end() )
+   j = it->second;
+
  if( shrink && grow ) {
   inc.on( Inc::BoundsInvalidated{} );
   inc.on( Inc::IncumbentInvalidated{} );
   }
  else
-  if( shrink )
-   inc.on( Inc::RegionRestricted{} );
+  if( shrink ) {
+   Inc::RegionRestricted r;
+   if( j ) {
+    const auto J = *j;
+    const auto now = b.now[ J ];
+    const long v = b.valid( J );
+    BXKept * k = & b.kept;
+    r.affects = [ J , now , v , k ]( const BXNode & n ) {
+     const auto x = box_of( n.p.get() , J , v );
+     if( x && ( x->first >= now.first ) && ( x->second <= now.second ) ) {
+      k->excluded.fetch_add( 1 , std::memory_order_relaxed );
+      return( false );
+      }
+     return( true );
+     };
+    }
+   inc.on( std::move( r ) );
+   }
   else
    if( grow )
     inc.on( Inc::RegionEnlarged{} );
 
- // the objective of the search, the Block's times the sign, cannot
- // decrease: the bounds stay valid
+ // the bounds that may have widened: those of j, none for a Constraint
+ // that is no OneVarConstraint or for a Variable, any otherwise
+ if( grow ) {
+  if( j )
+   b.grown[ *j ] = true;
+  else
+   if( ! ( ( cm && ! oc ) ||
+           dynamic_cast< const VariableMod * >( & m ) ) )
+    b.all = true;
+  }
+
  const bool up = c & Modification::eObjUp;
  const bool down = c & Modification::eObjDown;
  if( ! ( up || down ) )
   return;
+ // the objective of the search, the Block's times sg, cannot decrease:
+ // the bounds stay valid
+ const bool fair = b.minimizing ? ( ! down ) : ( ! up );
+ const double sg = b.minimizing ? 1 : -1;
  Inc::ObjectiveChanged o;
- if( minimizing ? ( ! down ) : ( ! up ) )
-  o.correction = []( const BXNode & ) {
-   return( std::optional< double >( 0 ) );
+ const auto fm = dynamic_cast< const FunctionMod * >( & m );
+ const auto lm = dynamic_cast< const C05FunctionModLin * >( & m );
+ if( fm && ( ! lm ) && std::isfinite( fm->shift() ) ) {
+  const double d = sg * fm->shift();
+  o.correction = [ d ]( const BXNode & ) {
+   return( std::optional< double >( d ) );
    };
+  }
+ else {
+  // the ColVariable, the change of their coefficient in the search and
+  // the epoch from which their bounds hold
+  std::vector< std::tuple< std::uint32_t , double , long > > t;
+  bool known = lm && std::isnan( lm->shift() ) &&
+               dynamic_cast< LinearFunction * >( lm->function() );
+  for( std::size_t i = 0 ; known && ( i < lm->vars().size() ) ; ++i ) {
+   const double d = lm->delta()[ i ];
+   if( d == 0 )
+    continue;
+   const auto it = b.boxes.index.find( lm->vars()[ i ] );
+   if( it == b.boxes.index.end() )
+    known = false;
+   else
+    t.emplace_back( it->second , sg * d , b.valid( it->second ) );
+   }
+  if( known )
+   o.correction = [ t , fair ]( const BXNode & n ) {
+    const auto none = fair ? std::optional< double >( 0 ) : std::nullopt;
+    double sum = 0;
+    for( const auto & [ jj , d , v ] : t ) {
+     const auto x = box_of( n.p.get() , jj , v );
+     if( ! x )
+      return( none );
+     const double least = std::min( d * x->first , d * x->second );
+     if( ! std::isfinite( least ) )
+      return( none );
+     sum += least;
+     }
+    return( std::optional< double >( fair ? std::max( 0.0 , sum ) : sum ) );
+    };
+  else
+   if( fair )
+    o.correction = []( const BXNode & ) {
+     return( std::optional< double >( 0 ) );
+     };
+  }
  inc.on( std::move( o ) );
  }
 
@@ -2876,8 +3149,18 @@ int BranchAndXSolver::PBeFSSolve( std::mutex & globalMutex , int K )
  const std::vector< sp_Mod > told = std::move( v_changes );
  v_changes.clear();
  c.keep = ( reoptimize > 0 ) && ( ! o.incumbent );
+ f_keptRepair = KeptTreeRepair{};
  if( ! c.keep )
   f_pbefsTree.reset();
+ // the OneVarConstraint of the Block of each worker, whose bounds the
+ // nodes keep [see BXBoxes]
+ std::vector< std::unique_ptr< BXBoxes > > boxes;
+ if( c.keep )
+  for( Index w = 0 ; w < Index( K ) ; ++w ) {
+   boxes.push_back( std::make_unique< BXBoxes >(
+                     w ? v_workerSolvers[ w ].block : f_Block ) );
+   c.boxes.push_back( boxes.back().get() );
+   }
  const auto search = [ & ]( void ) {
   if( ! c.keep ) {
    const BXTree t{ & c };
@@ -2888,23 +3171,49 @@ int BranchAndXSolver::PBeFSSolve( std::mutex & globalMutex , int K )
               pbefsRace , pbefsRaceNodes , relTol , absTol , nodeBudget ,
               timeBudget , pbefsSpawnDepth , pbefsBudget ,
               pbefsSplitShared };
+  const BXBoxes & b0 = * boxes.front();
   auto kept = std::static_pointer_cast< BXKept >( f_pbefsTree );
   if( kept && ( kept->search == p ) ) {
+   // a re-solve, at the next epoch; when the Variable or the Constraint
+   // change, the numbering of the ColVariable does, and no bounds read
+   // before hold [see BXBoxes]
+   ++kept->epoch;
+   if( ( b0.size() != kept->tracked ) ||
+       ( b0.cons.size() != kept->bounding ) ||
+       std::any_of( told.begin() , told.end() , []( const sp_Mod & m ) {
+        return( Modification::changes_structure( m->changes() ) ); } ) ) {
+    kept->valid = kept->epoch;
+    kept->tracked = b0.size();
+    kept->bounding = b0.cons.size();
+    kept->grown.assign( b0.size() , 0 );
+    }
+   kept->excluded = 0;
    if( ! told.empty() )             // the nodes are evaluated again
     kept->inc.on( PB::BBNodesUpdated< BXNode >{
      [ minimizing ]( BXNode & n ) {
       if( n.p )
        stale( *n.p , minimizing );
       } } );
+   BXBatch b{ *kept , b0 , {} , kept->epoch , minimizing ,
+              std::vector< bool >( b0.size() , false ) };
+   b0.read( b.now );
    for( const auto & ch : told )
-    tell( kept->inc , ch->changes() , minimizing );
+    tell( b , *ch );
+   for( std::uint32_t j = 0 ; j < b0.size() ; ++j )
+    if( b.all || b.grown[ j ] )
+     kept->grown[ j ] = kept->epoch;
    revalue( *kept , told , f_Block , c.sign() );
    }
   else {                            // from the root
    kept = std::make_shared< BXKept >( o , PB::bb_scheme( pbefsScheme ) ,
                                       std::move( p ) );
+   kept->tracked = b0.size();
+   kept->bounding = b0.cons.size();
+   kept->grown.assign( b0.size() , 0 );
    f_pbefsTree = kept;
    }
+  c.epoch = kept->epoch;
+  c.valid = kept->valid;
   // the tree is lost with an exception, and searched from the root after
   struct Guard {
    BranchAndXSolver * bxs;
@@ -2919,6 +3228,9 @@ int BranchAndXSolver::PBeFSSolve( std::mutex & globalMutex , int K )
   kept->t.c = & c;
   auto sol = kept->inc.solve();
   guard.done = true;
+  const auto & rs = kept->inc.repair_stats();
+  f_keptRepair = KeptTreeRepair{ rs.leaves , rs.seeds ,
+                                 kept->excluded.load() , rs.restarted };
   // the incumbent of the next re-solve, and whether its value can be
   // computed again out of the Objective [see revalue()]
   kept->value = sol.node ? c.sign() * sol.value

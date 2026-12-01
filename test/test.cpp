@@ -2471,6 +2471,7 @@ void test_incremental( void )
    kept.block->register_Solver( bk );
    scratch.block->register_Solver( bs );
    int total_k = 0 , total_s = 0;
+   std::size_t total_x = 0;
    for( std::size_t k = 0 ; k <= steps.size() ; ++k ) {
     const std::string name = cfg + ( max ? ", max, " : ", min, " ) +
                              ( k ? steps[ k - 1 ].first : "first solve" );
@@ -2501,22 +2502,31 @@ void test_incremental( void )
     const bool ok = ( sk == Solver::kOK ) && ( ss == Solver::kOK ) &&
                     ( std::abs( vk - vs ) <=
                       tol * std::max( 1.0 , std::abs( vs ) ) );
+    // the leaves of the tree kept by PBeFS, those searched again and the
+    // tests that found a leaf not concerned by a change
+    const auto rep = static_cast< BranchAndXSolver * >( bk )
+                                                   ->get_kept_tree_repair();
     if( k ) {
      total_k += nk;
      total_s += ns;
+     total_x += rep.excluded;
      }
     std::cout << std::left << std::setw( 58 ) << name << std::right
               << std::scientific << std::setprecision( 9 ) << " value "
               << vk << " / " << vs << " nodes " << std::setw( 3 ) << nk
-              << " / " << std::setw( 3 ) << ns << ( ok ? "  OK" : "  KO" )
-              << std::endl;
+              << " / " << std::setw( 3 ) << ns << " leaves "
+              << std::setw( 3 ) << rep.leaves << " seeds " << std::setw( 3 )
+              << rep.seeds << " excluded " << std::setw( 3 ) << rep.excluded
+              << ( rep.restarted ? " restart" : "" )
+              << ( ok ? "  OK" : "  KO" ) << std::endl;
     check( ok , name + ": status " + std::to_string( sk ) + " value " +
            std::to_string( vk ) + ", from scratch status " +
            std::to_string( ss ) + " value " + std::to_string( vs ) );
     }
    std::cout << "  " << cfg << ( max ? ", max" : ", min" )
              << ": nodes of the re-solves " << total_k
-             << " kept / " << total_s << " from scratch" << std::endl;
+             << " kept / " << total_s << " from scratch, " << total_x
+             << " excluded" << std::endl;
    destroy( kept );
    destroy( scratch );
    }

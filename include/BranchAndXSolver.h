@@ -850,6 +850,25 @@ class BranchAndXSolver : public Solver {
   }
 
 /*--------------------------------------------------------------------------*/
+ /// what the last compute() did of the tree kept by PBeFS [see PBeFSSolve()]
+
+ struct KeptTreeRepair {
+  std::size_t leaves = 0;       ///< the leaves of the tree kept
+  std::size_t seeds = 0;        ///< ... searched again
+  /// the times the test of an event on the bounds of a ColVariable found
+  /// that a leaf is not concerned
+  std::size_t excluded = 0;
+  bool restarted = false;       ///< the search was from the root
+  };
+
+ /// what the last compute() did of the tree kept by PBeFS, all zero if it
+ /// kept none or searched from the root the first time
+
+ [[nodiscard]] const KeptTreeRepair & get_kept_tree_repair( void ) const {
+  return( f_keptRepair );
+  }
+
+/*--------------------------------------------------------------------------*/
  /// the events of BranchAndXSolver, on top of those of ThinComputeInterface
 
  enum event_type_BXS {
@@ -1433,21 +1452,30 @@ class BranchAndXSolver : public Solver {
   * or by a cutoff given to the search with their bound rather than as
   * infeasible, so that the leaves cover the region. A re-solve tells it
   * what each Modification changes [see v_changes]: one that may only
-  * shrink the region is a restriction of every node, one that may only
-  * make it grow is an enlargement, one that may do both forgets the bounds
-  * and the incumbent; a change of the Objective that cannot make it
-  * better (lower when minimizing) keeps the bounds, any other forgets
-  * them. The incumbent stays when the region may only grow; otherwise,
+  * shrink the region is a restriction, one that may only make it grow is
+  * an enlargement, one that may do both forgets the bounds and the
+  * incumbent; a change of the Objective forgets the bounds, unless it
+  * cannot make the objective better (lower when minimizing), it is a
+  * constant, by which the bounds move, or it changes the coefficients of a
+  * LinearFunction, when the bounds move by its least value over the
+  * bounds of the ColVariable at the node. For the latter, and for a
+  * restriction of the bounds of a ColVariable (by a OneVarConstraint),
+  * which concerns only the nodes whose bounds of it are not within the
+  * new ones, each node keeps the bounds of the ColVariable of the
+  * OneVarConstraint, read in the Block when it is evaluated, as a
+  * difference from those of its parent [see BXBoxes in the source]; they
+  * hold until a change may widen them. Any other change concerns every
+  * node. The incumbent stays when the region may only grow; otherwise,
   * its solution is checked again, and it stays with its value, computed
   * again if the Objective changes, when the changes that may shrink the
   * region are of RowConstraint (a bound included) or make a Variable
   * integer and it satisfies them all, and when the value is computed out
   * of Objective that are a LinearFunction or a DQuadFunction (or none) in
-  * every Block, as checked on the incumbent of the previous search. Every
-  * node is concerned, and its evaluation is done again under the new data
-  * when the search reaches it; PBeFS searches again the
-  * leaves that the changes reopen, and from the root when they are more
-  * than the nodes of its last search from the root. A Modification that the
+  * every Block, as checked on the incumbent of the previous search. The
+  * evaluation of a node is done again under the new data when the search
+  * reaches it; PBeFS searches again the leaves that the changes reopen,
+  * and from the root when they are more than the nodes of its last search
+  * from the root [see get_kept_tree_repair()]. A Modification that the
   * tree does not survive [see keeps_tree()], a change of the sense, of
   * the parameters of the search or of the number of workers, an error and
   * an exception discard the tree, and the search starts from the root. */
@@ -1658,6 +1686,10 @@ class BranchAndXSolver : public Solver {
 
  /// the root of the tree retained for reoptimization, nullptr if none
  ExploringNode * f_treeRoot;
+
+ /// what the last re-solve of the tree kept by PBeFS has done [see
+ /// get_kept_tree_repair()]
+ KeptTreeRepair f_keptRepair;
 
  /// the tree kept by the branch-and-bound of PBeFS for reoptimization
  /// [see intReoptimize and PBeFSSolve()], whose type only the source knows,

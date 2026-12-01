@@ -51,7 +51,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   computed again after a change of the `Objective`, when its solution
   satisfies the changed `RowConstraint` (bounds included) and the
   `Variable` made integer, and when the `Objective` of every `Block` is
-  linear or quadratic separable; with a cutoff, or with
+  linear or quadratic separable; each node keeps the bounds of the
+  `ColVariable` of the `OneVarConstraint` as they were when it was
+  evaluated, as a difference from those of its parent, so that a
+  restriction of the bounds of a `ColVariable` concerns only the nodes
+  whose bounds of it are not within the new ones, and a change of the
+  coefficients of a `LinearFunction` in the `Objective` moves the bound of
+  a node by its least value over the bounds of the node (by the constant,
+  for a change of the constant); `get_kept_tree_repair()` tells how many
+  leaves the last re-solve kept, searched again and found not concerned;
+  with a cutoff, or with
   `intReoptimize` at 0 (the default), it still searches from the root
 
 ### Changed
