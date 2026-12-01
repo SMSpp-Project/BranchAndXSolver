@@ -1114,9 +1114,14 @@ class BXWorker {
   tmp.set_bound( n->bound );
   // a node with no undo Change is the root to the evaluation, which tells
   // an infeasible root from any other infeasible node: the node borrows the
-  // undo Change of the worker, and gives it back before it dies
+  // undo Change of the worker, and gives it back before it dies, also when
+  // an inner Solver throws
   if( n->change )
    tmp.set_toFather( v_path.back().second );
+  struct GiveBack {
+   DFSNode & node;
+   ~GiveBack() { node.set_toFather( nullptr ); }
+   } giveBack{ tmp };
   bool toPrune = false;
   RelaxationSolver * bs = nullptr;
   // against the incumbent of the worker [see cutoff()]
@@ -1125,7 +1130,6 @@ class BXWorker {
                                 f_best , f_sol , & f_cell , f_c.deadline ,
                                 toPrune , bs , 1 , f_c.relTol , f_c.absTol ,
                                 f_c.globalMutex , nullptr , false );
-  tmp.set_toFather( nullptr );
   n->evaluated = true;
   n->bound = tmp.get_bound();
   if( f_sol ) {                         // found by this node

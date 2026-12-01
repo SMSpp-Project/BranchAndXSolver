@@ -85,7 +85,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   e.g., a lower bound above the optimum; in the workers of the parallel
   depth-first exploration and in the parallel evaluation of the Solver of a
   node, the exception of one stops the others and is thrown by `compute()`
-  once they are all back, where it ended the program
+  once they are all back, where it ended the program; in the branch-and-bound
+  of PBeFS, the node being evaluated gives back the undo Change that it
+  borrows from the worker, where it deleted it and the worker, going back
+  to the root, applied and deleted it again
 
 - a leaf of the exploration, of which the brancher gives no Change, bounds
   the region it closes: its bound joins those of the fenced nodes, in the
