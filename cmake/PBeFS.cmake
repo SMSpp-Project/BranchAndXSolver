@@ -18,7 +18,7 @@
 
 include(FetchContent)
 
-set(BXS_PBEFS_COMMIT 48e5e2ef9cf978dce18c34a44746d5ee6e6a8646
+set(BXS_PBEFS_COMMIT 0e57098ba694e5f5be5dddca21f18569834a026d
     CACHE STRING "The commit of PBeFS to download")
 
 macro(bxs_fetch_pbefs)
