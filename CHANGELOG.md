@@ -47,7 +47,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   each of them: a re-solve tells it, for each `Modification` that the tree
   survives, whether the region may only shrink, only grow or both, and
   whether the objective may only get worse, and PBeFS searches again only
-  the leaves that these changes reopen; with a cutoff, or with
+  the leaves that these changes reopen; the incumbent stays, with its value
+  computed again after a change of the `Objective`, when its solution
+  satisfies the changed `RowConstraint` (bounds included) and the
+  `Variable` made integer, and when the `Objective` of every `Block` is
+  linear or quadratic separable; with a cutoff, or with
   `intReoptimize` at 0 (the default), it still searches from the root
 
 ### Changed

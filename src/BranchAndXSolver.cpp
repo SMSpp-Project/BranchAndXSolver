@@ -46,7 +46,17 @@
 
 #include "Change.h"
 
+#include "ColVariable.h"
+
+#include "DQuadFunction.h"
+
+#include "FRealObjective.h"
+
+#include "LinearFunction.h"
+
 #include "Objective.h"
+
+#include "RowConstraint.h"
 
 #include "PBeFS/bnb/BranchAndBoundScheme.h"
 
@@ -1333,6 +1343,10 @@ struct BXKept {
  BXTree t;                                       ///< the problem
  PB::IncrementalBranchAndBound< BXTree > inc;    ///< the kept tree
  BXSearch search;                                ///< its parameters
+ /// the value of the incumbent, in the sense of the Block, NaN if none
+ double value = std::numeric_limits< double >::quiet_NaN();
+ /// whether objective_value() gives the value of the incumbent
+ bool evaluable = false;
 
  };  // end( struct( BXKept ) )
 
@@ -1349,6 +1363,87 @@ void stale( BXLink & n , bool minimizing )
  n.bound = minimizing ? - Inf< double >() : Inf< double >();
  n.branches.clear();
  n.estimates.clear();
+ }
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -*/
+/// the value of the objective at the values of the Variable, the sum of
+/// those of the Objective of the Block and of the Blocks in it, which are
+/// to be RealObjective of a LinearFunction or of a DQuadFunction (or none);
+/// NaN if one is not
+
+double objective_value( Block * b )
+{
+ double v = 0;
+ if( auto o = b->get_objective() ) {
+  auto f = dynamic_cast< FRealObjective * >( o );
+  if( ( ! f ) || ! ( dynamic_cast< LinearFunction * >( f->get_function() ) ||
+                     dynamic_cast< DQuadFunction * >( f->get_function() ) ) )
+   return( std::numeric_limits< double >::quiet_NaN() );
+  f->compute();
+  v += f->value();
+  }
+ for( auto n : b->get_nested_Blocks() )
+  v += objective_value( n );
+ return( v );
+ }
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -*/
+/// whether the values of the Variable satisfy what the Modification mod
+/// has made of a RowConstraint (its sides, or the bounds of a Variable) or
+/// of a Variable that it has made integer; false for anything else
+
+bool satisfies( const Modification & mod )
+{
+ static constexpr double eps = 1e-9;
+ if( auto cm = dynamic_cast< const ConstraintMod * >( & mod ) ) {
+  auto rc = dynamic_cast< RowConstraint * >( cm->constraint() );
+  if( ! rc )
+   return( false );
+  rc->compute();
+  return( rc->rel_viol() <= eps );
+  }
+ if( auto vm = dynamic_cast< const VariableMod * >( & mod ) ) {
+  auto v = dynamic_cast< ColVariable * >( vm->variable() );
+  if( ( ! v ) || ( ! v->is_integer() ) )
+   return( false );
+  return( std::abs( v->get_value() - std::round( v->get_value() ) ) <=
+          eps );
+  }
+ return( false );
+ }
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -*/
+/// tells the tree kept that its incumbent stays, with its value computed
+/// again out of the Objective of the Block b if they have changed, when its
+/// solution, written in b, satisfies every Modification told that may
+/// shrink the region [see satisfies()]; sign turns a value of b into one
+/// of the search; otherwise the incumbent is left to the rules of the
+/// events told
+
+void revalue( BXKept & kept , const std::vector< sp_Mod > & told ,
+              Block * b , double sign )
+{
+ const auto & n = kept.inc.incumbent_node();
+ if( ( ! n ) || ( ! ( *n )->solution ) || std::isnan( kept.value ) )
+  return;
+ bool shrinks = false;
+ bool objective = false;
+ for( const auto & m : told ) {
+  const auto c = m->changes();
+  shrinks |= Modification::may_shrink_region( c );
+  objective |= ( c & ( Modification::eObjUp | Modification::eObjDown ) ) !=
+               0;
+  }
+ if( ( ! ( shrinks || objective ) ) || ( objective && ! kept.evaluable ) )
+  return;
+ ( *n )->solution->write( b );
+ for( const auto & m : told )
+  if( Modification::may_shrink_region( m->changes() ) && ! satisfies( *m ) )
+   return;
+ const double v = objective ? objective_value( b ) : kept.value;
+ if( ! std::isnan( v ) )
+  kept.inc.on( PB::IncrementalBranchAndBound< BXTree >::IncumbentRevalued{
+                sign * v } );
  }
 
 /*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -*/
@@ -2778,7 +2873,7 @@ int BranchAndXSolver::PBeFSSolve( std::mutex & globalMutex , int K )
   o.incumbent = c.sign() * start_incumbent();
 
  // the tree is kept with intReoptimize and no cutoff [see compute()]
- const std::vector< Modification::ModConcern > told = std::move( v_changes );
+ const std::vector< sp_Mod > told = std::move( v_changes );
  v_changes.clear();
  c.keep = ( reoptimize > 0 ) && ( ! o.incumbent );
  if( ! c.keep )
@@ -2801,8 +2896,9 @@ int BranchAndXSolver::PBeFSSolve( std::mutex & globalMutex , int K )
       if( n.p )
        stale( *n.p , minimizing );
       } } );
-   for( const auto ch : told )
-    tell( kept->inc , ch , minimizing );
+   for( const auto & ch : told )
+    tell( kept->inc , ch->changes() , minimizing );
+   revalue( *kept , told , f_Block , c.sign() );
    }
   else {                            // from the root
    kept = std::make_shared< BXKept >( o , PB::bb_scheme( pbefsScheme ) ,
@@ -2823,6 +2919,17 @@ int BranchAndXSolver::PBeFSSolve( std::mutex & globalMutex , int K )
   kept->t.c = & c;
   auto sol = kept->inc.solve();
   guard.done = true;
+  // the incumbent of the next re-solve, and whether its value can be
+  // computed again out of the Objective [see revalue()]
+  kept->value = sol.node ? c.sign() * sol.value
+                         : std::numeric_limits< double >::quiet_NaN();
+  kept->evaluable = false;
+  if( sol.node && ( *sol.node )->solution ) {
+   ( *sol.node )->solution->write( f_Block );
+   const double v = objective_value( f_Block );
+   kept->evaluable = std::abs( v - kept->value ) <=
+                     1e-9 * std::max( 1.0 , std::abs( kept->value ) );
+   }
   return( sol );
   };
  const auto s = search();
@@ -2833,7 +2940,9 @@ int BranchAndXSolver::PBeFSSolve( std::mutex & globalMutex , int K )
   }
  // the solution is that of the incumbent node
  if( s.node && ( *s.node )->solution ) {
-  bestBound = ( *s.node )->found;
+  // the value of the search, which the incumbent kept by a re-solve may
+  // have been given again [see revalue()]
+  bestBound = c.sign() * s.value;
   f_incumbentCell->store( bestBound );
   delete bestSolution;
   bestSolution = ( *s.node )->solution.release();
@@ -2928,14 +3037,14 @@ void BranchAndXSolver::process_outstanding_Modification( void )
  // direction of each change [see keeps_tree()], and this is lost once its
  // bits are or-ed with those of others: one that the tree does not survive,
  // or a physical one that says nothing of the model, counts as anything
- std::function< void( const Modification & ) > add =
-  [ & ]( const Modification & mod ) {
-   if( auto gmod = dynamic_cast< const GroupModification * >( & mod ) ) {
+ std::function< void( const sp_Mod & ) > add =
+  [ & ]( const sp_Mod & mod ) {
+   if( auto gmod = dynamic_cast< const GroupModification * >( mod.get() ) ) {
     for( const auto & sub : gmod->sub_Modifications() )
-     add( *sub );
+     add( sub );
     return;
     }
-   const auto c = mod.changes();
+   const auto c = mod->changes();
    if( ( Modification::is_physical( c ) &&
          ( ! Modification::changes_variables( c ) ) &&
          ( ! Modification::changes_constraints( c ) ) &&
@@ -2944,12 +3053,12 @@ void BranchAndXSolver::process_outstanding_Modification( void )
     changes = Modification::eModAll;
    else {
     changes |= c;
-    v_changes.push_back( c );
+    v_changes.push_back( mod );
     }
    };
 
  for( const auto & mod : v_mod_tmp )
-  add( *mod );
+  add( mod );
 
  }  // end( BranchAndXSolver::process_outstanding_Modification )
 

@@ -1437,8 +1437,15 @@ class BranchAndXSolver : public Solver {
   * make it grow is an enlargement, one that may do both forgets the bounds
   * and the incumbent; a change of the Objective that cannot make it
   * better (lower when minimizing) keeps the bounds, any other forgets
-  * them. Every node is concerned, and its evaluation is done again under
-  * the new data when the search reaches it; PBeFS searches again the
+  * them. The incumbent stays when the region may only grow; otherwise,
+  * its solution is checked again, and it stays with its value, computed
+  * again if the Objective changes, when the changes that may shrink the
+  * region are of RowConstraint (a bound included) or make a Variable
+  * integer and it satisfies them all, and when the value is computed out
+  * of Objective that are a LinearFunction or a DQuadFunction (or none) in
+  * every Block, as checked on the incumbent of the previous search. Every
+  * node is concerned, and its evaluation is done again under the new data
+  * when the search reaches it; PBeFS searches again the
   * leaves that the changes reopen, and from the root when they are more
   * than the nodes of its last search from the root. A Modification that the
   * tree does not survive [see keeps_tree()], a change of the sense, of
@@ -1657,10 +1664,10 @@ class BranchAndXSolver : public Solver {
  /// nullptr if none
  std::shared_ptr< void > f_pbefsTree;
 
- /// what each outstanding Modification changes that the tree survives
- /// [see keeps_tree()], in the order in which they came, which PBeFSSolve()
- /// tells the tree it keeps
- std::vector< Modification::ModConcern > v_changes;
+ /// the outstanding Modification that the tree survives [see keeps_tree()],
+ /// those in a GroupModification one by one, in the order in which they
+ /// came, which PBeFSSolve() tells the tree it keeps
+ std::vector< sp_Mod > v_changes;
 
  /// node evaluations in the current compute(), also shared by DFS workers
  std::atomic< long > f_evaluated_nodes{ 0 };
