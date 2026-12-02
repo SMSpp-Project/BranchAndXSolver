@@ -46,7 +46,9 @@ in `InnerBSCfg.txt` (the relaxation alone), `InnerBSCfg-rounding.txt` (the
 relaxation and the heuristic), `InnerBSCfg-estimate.txt` and
 `InnerBSCfg-wrong-estimate.txt` (the relaxations with the estimates) and
 `InnerBSCfg-unresolved.txt` (the advanced partial-result wrapper), which the
-tester reads from this directory.
+tester reads from this directory. The `State` of `BoxRelaxation` is the box of
+the node, so that the tester sees whether a `State` is given back at the node
+it was taken at.
 
 Additional test solvers provide controlled return codes, missing bounds or
 solutions, inconsistent certificates, failures at the root or a child, and
@@ -83,6 +85,11 @@ The cases are:
 - a relaxation whose bound is a little worse than its value at every node,
   under both bounding protocols: the bound of the leaves, below the
   incumbent within the tolerances, has to be the bound of the solve;
+- the `State` of the `RelaxationSolver` saved at the nodes and given back
+  before their children (`intNodeState`), with every strategy under both
+  bounding protocols and with the parallel depth-first exploration: the
+  nodes and the optimum are those without it, and each `State` is given back
+  at the box it was taken at;
 - a node budget (`intMaxNodes`) and a time budget (`dblMaxTime`) stopping the
   enumeration, with the status telling which one and no bound claimed on the
   side of the nodes not explored;
@@ -178,11 +185,14 @@ During serial result extraction, each provider writes its own feasible
 zero-cost integer solution before capturing it, so a fractional point left
 by another solver cannot be published as that incumbent.
 
-The fixture does not supply independent Block copies. `test_parallel_no_copy`
-checks that parallel depth-first exploration (`intMaxThread` > 1) is refused
-with an exception in that case. Full parallel worker exploration on copyable
-Blocks is not exercised here. The lock-release regression also checks a
-setup exception before exploration.
+The instances of `make()` have a plain `AbstractBlock`, which gives no copy of
+itself: `test_parallel_no_copy` checks that the parallel depth-first
+exploration (`intMaxThread` > 1) is refused with an exception in that case.
+Those of `make_copyable()` have a `BoxBlock`, which gives one
+(`get_R3_Block()`), and the `BoundChange` name the `BoxConstraint` by its
+index, so that each worker explores on its own copy; `test_node_state` uses
+them. The lock-release regression also checks a setup exception before
+exploration.
 
 
 ## Authors

@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- the parameter `intNodeState` of `BranchAndXSolver`: when not 0, the
+  `State` of each inner `RelaxationSolver` after the evaluation of a node
+  kept to be branched is saved in the node and given back by `put_State()`
+  before a child of the node is evaluated, at the node itself, whenever the
+  `RelaxationSolver` have evaluated another node since; a `State` is
+  released once no child needs it, and a node of the pool of the parallel
+  depth-first exploration carries it to the worker that claims it
+
 - the new event `eEveryNode` of `BranchAndXSolver` is called by the serial
   exploration at each node evaluated, branched, or closed when extracted, and
   `get_node_step()` gives its id, father, depth, relaxation bound, the

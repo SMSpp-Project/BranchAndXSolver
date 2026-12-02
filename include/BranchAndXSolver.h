@@ -87,6 +87,10 @@ namespace SMSpp_di_unipi_it
  class ExploringNode;   // forward declaration of ExploringNode
  class OpenList;        // forward declaration of OpenList
 
+ /// the States of the inner RelaxationSolver at a node, by position, a
+ /// nullptr for one that gives none [see BranchAndXSolver::intNodeState]
+ using NodeStates = std::vector< std::unique_ptr< State > >;
+
 /*--------------------------------------------------------------------------*/
 /*---------------------- CLASS BranchAndXSolver ----------------------------*/
 /*--------------------------------------------------------------------------*/
@@ -218,7 +222,12 @@ namespace SMSpp_di_unipi_it
  * subtrees, and a worker donates a branch of its subtree when the pool runs
  * low; claiming in the order of discovery is what keeps the
  * runs replicable, since a random distribution of the work is known to make
- * them erratic on knapsack-like problems. Across the Solver of a node [see
+ * them erratic on knapsack-like problems. A node of the pool may also carry
+ * the State that the RelaxationSolver had after its evaluation [see
+ * intNodeState], so that the worker claiming it starts each child from
+ * there rather than from wherever its own RelaxationSolver were left (the
+ * Solver of all the workers are of the same classes, hence the State of
+ * one is given to another). Across the Solver of a node [see
  * intThreadForDifferentSolvers], the compute() of the several relaxations
  * and heuristics are run concurrently while the reduction of their results
  * (incumbent, tightest bound, pruning) stays serial, and therefore the
@@ -317,6 +326,8 @@ class BranchAndXSolver : public Solver {
   intPBeFSBudget ,                  ///< the spawn budget of PBeFS
   intPBeFSSplitShared ,             ///< the SelfSplit of PBeFS shares
   intPBeFSRaceNodes ,               ///< the nodes of a racer of PBeFS
+  intNodeState ,                    ///< warm start each node from the
+                                    ///< State of its father
   intLastBXSPar                     ///< first allowed new int parameter
   };
 
@@ -528,6 +539,38 @@ class BranchAndXSolver : public Solver {
   * - intPBeFSRaceNodes [0]: the nodes that each racer of PBeFS evaluates at
   *   most [see vintPBeFSRace]; <= 0 means the default of PBeFS.
   *
+  * - intNodeState [0]: if not 0, after the evaluation of a node \f$ \nu \f$
+  *   that is kept to be branched the State of each inner RelaxationSolver
+  *   [see Solver::get_State()] is saved in \f$ \nu \f$, shared by its
+  *   children, and it is given back [see Solver::put_State()] to the
+  *   RelaxationSolver in the same position before a child of \f$ \nu \f$ is
+  *   evaluated, unless the last node they have evaluated is \f$ \nu \f$
+  *   itself; this happens whenever the exploration jumps (best-first,
+  *   breadth-first, the lazy bounding protocol, the restart of a dive). The
+  *   State is taken with the data of \f$ \nu \f$, so the RelaxationSolver
+  *   are first moved to \f$ \nu \f$, then given the State, then moved to
+  *   the child: the Modification issued by the Changes of the child come
+  *   after the State, as they would after the evaluation of \f$ \nu \f$
+  *   (BundleSolver, say, leaves those it has queued to its next compute(),
+  *   and its put_State() does not touch them). A State is released as soon
+  *   as no child needs it any longer: with the eager protocol once the
+  *   children of \f$ \nu \f$ are evaluated, with the lazy one once the last
+  *   of them is; hence, at most one State per RelaxationSolver for each
+  *   node of the open set is kept, which is \f$ O( | \mathcal{O} | ) \f$
+  *   States in memory, each as large as the RelaxationSolver makes it
+  *   (the bundle and the multipliers for BundleSolver). In the parallel
+  *   depth-first exploration a node of the pool carries the State saved
+  *   when it was evaluated (in the ramp-up, or by the worker donating it),
+  *   which the worker claiming it gives to its own RelaxationSolver before
+  *   each child of the node; within the depth-first recursion of a worker
+  *   the RelaxationSolver always come from the father, and nothing is
+  *   saved. The States are not used by the branch-and-bound of PBeFS [see
+  *   intTreeExplorer], and those of a tree retained for reoptimization are
+  *   dropped when the data change. A RelaxationSolver that gives no State
+  *   (nullptr) is given none, and a State that it refuses (by throwing) is
+  *   ignored: whatever the RelaxationSolver does with it, a State changes
+  *   only the speed of the evaluation, never the validity of the bounds.
+  *
   * The inherited intMaxThread [0] sets the number of workers of the
   * parallel tree exploration [see ParallelDFSSolve(); <= 1 = serial; the
   * base Solver classes do not store it, so it is stored here]. The inherited
@@ -580,6 +623,9 @@ class BranchAndXSolver : public Solver {
     break;
    case( intPBeFSRaceNodes ):
     pbefsRaceNodes = std::max( 0 , value );
+    break;
+   case( intNodeState ):
+    nodeState = value;
     break;
    default:
     Solver::set_par( par , value );
@@ -938,6 +984,7 @@ class BranchAndXSolver : public Solver {
    case( intPBeFSBudget ):               return( 0 );
    case( intPBeFSSplitShared ):          return( 0 );
    case( intPBeFSRaceNodes ):            return( 0 );
+   case( intNodeState ):                 return( 0 );
    }
   return( Solver::get_dflt_int_par( par ) );
   }
@@ -986,6 +1033,7 @@ class BranchAndXSolver : public Solver {
    case( intPBeFSBudget ):               return( pbefsBudget );
    case( intPBeFSSplitShared ):          return( pbefsSplitShared ? 1 : 0 );
    case( intPBeFSRaceNodes ):            return( pbefsRaceNodes );
+   case( intNodeState ):                 return( nodeState );
    }
   return( Solver::get_int_par( par ) );
   }
@@ -1048,6 +1096,8 @@ class BranchAndXSolver : public Solver {
    return( intPBeFSSplitShared );
   if( name == "intPBeFSRaceNodes" )
    return( intPBeFSRaceNodes );
+  if( name == "intNodeState" )
+   return( intNodeState );
   return( Solver::int_par_str2idx( name ) );
   }
 
@@ -1086,7 +1136,8 @@ class BranchAndXSolver : public Solver {
                                       "intPBeFSSpawnDepth" ,
                                       "intPBeFSBudget" ,
                                       "intPBeFSSplitShared" ,
-                                      "intPBeFSRaceNodes" };
+                                      "intPBeFSRaceNodes" ,
+                                      "intNodeState" };
   if( ( idx >= intSolveMethod ) && ( idx < intLastBXSPar ) )
    return( pars[ idx - intSolveMethod ] );
   return( Solver::int_par_idx2str( idx ) );
@@ -1676,6 +1727,8 @@ class BranchAndXSolver : public Solver {
 
  int pbefsRaceNodes = 0;   ///< see intPBeFSRaceNodes
 
+ int nodeState = 0;        ///< see intNodeState
+
  std::vector< int > pbefsRace;  ///< see vintPBeFSRace
 
  BlockSolverConfig * configurationRS;  ///< the inner BlockSolverConfig
@@ -1834,6 +1887,40 @@ class Node {
  /// return the Change that leads to this node
  Change * get_f_change( void ) const { return( f_change ); }
 
+ /// the States to give the RelaxationSolver before this node is evaluated,
+ /// those of its father, nullptr if none [see
+ /// BranchAndXSolver::intNodeState]
+ const std::shared_ptr< const NodeStates > & get_warm( void ) const {
+  return( f_warm );
+  }
+
+ /// set the States to give before this node is evaluated
+ void set_warm( std::shared_ptr< const NodeStates > w ) {
+  f_warm = std::move( w );
+  }
+
+ /// the States saved after the evaluation of this node, for its children
+ const std::shared_ptr< const NodeStates > & get_saved( void ) const {
+  return( f_saved );
+  }
+
+ /// set the States saved after the evaluation of this node
+ void set_saved( std::shared_ptr< const NodeStates > s ) {
+  f_saved = std::move( s );
+  }
+
+ /// take the States saved after the evaluation of this node, which no
+ /// longer has them
+ std::shared_ptr< const NodeStates > take_saved( void ) {
+  return( std::move( f_saved ) );
+  }
+
+ /// drop both the States of this node
+ void forget_states( void ) {
+  f_warm.reset();
+  f_saved.reset();
+  }
+
  /// return the Change to undo to return to the parent node
  Change * get_toFather( void ) const { return( toFather ); }
 
@@ -1922,6 +2009,12 @@ class Node {
  bool f_infeasible;     ///< whether the node's relaxation has no solution
 
  bool f_evaluated;      ///< whether the inner Solver have been run here
+
+ /// the States of the father, to give before evaluating this node
+ std::shared_ptr< const NodeStates > f_warm;
+
+ /// the States after the evaluation of this node, for its children
+ std::shared_ptr< const NodeStates > f_saved;
 
 /*--------------------------------------------------------------------------*/
 /*----------------------- PRIVATE PART OF THE CLASS ------------------------*/

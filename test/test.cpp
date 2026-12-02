@@ -24,6 +24,8 @@
  *   Solver, which solves the continuous relaxation with BoxSolver, reports
  *   it as a true solution when it is integer, and branches on its most
  *   fractional coordinate by tightening the BoxConstraint (a BoundChange);
+ *   its State [see BoxState] is the box, so that the test sees whether it
+ *   is given back at the node it was taken at;
  *
  * - BoxRounding, a BoxSolver and a (heuristic) ChangeSolver, which rounds
  *   the solution of the relaxation to the nearest integer inside the box;
@@ -49,7 +51,9 @@
  * The test needs nothing but the core, so that the CI of BranchAndXSolver
  * builds this module alone. The relaxation acts on the Block rather than on
  * its own state, hence the parallel depth-first exploration, whose workers
- * move their own Solver independently on the one Block, is not exercised.
+ * move their own Solver independently, needs one copy of the Block for each
+ * of them: the instances of make_copyable() have a BoxBlock, which gives
+ * one, while those of make() have a plain AbstractBlock, which does not.
  *
  * \author Donato Meoli \n
  *         Dipartimento di Informatica \n
@@ -60,6 +64,7 @@
 /*--------------------------------------------------------------------------*/
 
 #include <algorithm>
+#include <atomic>
 #include <climits>
 #include <cmath>
 #include <functional>
@@ -68,6 +73,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <random>
 #include <sstream>
 #include <stdexcept>
@@ -94,38 +100,54 @@ using namespace SMSpp_di_unipi_it;
 /*--------------------------------------------------------------------------*/
 /*---------------------------- CLASS BoundChange ---------------------------*/
 /*--------------------------------------------------------------------------*/
-/// the Change tightening the bounds of a BoxConstraint to the given ones,
-/// or, if exact, setting them; its undo is exact, while those of the
-/// branchings tighten, so that they still split the box of a node after a
-/// Modification of the bounds of the Block
+/// the Change tightening the bounds of the i-th BoxConstraint of the
+/// static group "box" of the Block it is applied to to the given ones, or,
+/// if exact, setting them; its undo is exact, while those of the branchings
+/// tighten, so that they still split the box of a node after a Modification
+/// of the bounds of the Block. Being made of the index, it applies to any
+/// copy of the Block, and it is serialized [see Change::serialize()]
 
 class BoundChange : public Change {
 
  public:
 
- explicit BoundChange( BoxConstraint * c = nullptr , double l = 0 ,
-                       double u = 0 , bool exact = false )
-  : Change() , f_c( c ) , f_l( l ) , f_u( u ) , f_exact( exact ) {}
+ explicit BoundChange( std::size_t i = 0 , double l = 0 , double u = 0 ,
+                       bool exact = false )
+  : Change() , f_i( i ) , f_l( l ) , f_u( u ) , f_exact( exact ) {}
 
  Change * apply( Block * block , bool doUndo = false ,
                  ModParam issueMod = eNoBlck ,
                  ModParam issueAMod = eNoBlck ) override {
-  auto undo = doUndo ? new BoundChange( f_c , f_c->get_lhs() ,
-                                        f_c->get_rhs() , true ) : nullptr;
-  f_c->set_lhs( f_exact ? f_l : std::max( f_l , f_c->get_lhs() ) ,
-                issueMod );
-  f_c->set_rhs( f_exact ? f_u : std::min( f_u , f_c->get_rhs() ) ,
-                issueMod );
+  auto & c = ( *block->get_static_constraint_v< BoxConstraint >( "box" )
+               )[ f_i ];
+  auto undo = doUndo ? new BoundChange( f_i , c.get_lhs() , c.get_rhs() ,
+                                        true ) : nullptr;
+  c.set_lhs( f_exact ? f_l : std::max( f_l , c.get_lhs() ) , issueMod );
+  c.set_rhs( f_exact ? f_u : std::min( f_u , c.get_rhs() ) , issueMod );
   return( undo );
   }
 
+ void serialize( netCDF::NcGroup & group ) const override {
+  Change::serialize( group );
+  group.putAtt( "index" , netCDF::NcInt() , int( f_i ) );
+  group.putAtt( "lower" , netCDF::NcDouble() , f_l );
+  group.putAtt( "upper" , netCDF::NcDouble() , f_u );
+  group.putAtt( "exact" , netCDF::NcInt() , f_exact ? 1 : 0 );
+  }
+
  void deserialize( const netCDF::NcGroup & group ) override {
-  throw( std::logic_error( "BoundChange::deserialize: not supported" ) );
+  int i , e;
+  group.getAtt( "index" ).getValues( & i );
+  group.getAtt( "lower" ).getValues( & f_l );
+  group.getAtt( "upper" ).getValues( & f_u );
+  group.getAtt( "exact" ).getValues( & e );
+  f_i = std::size_t( i );
+  f_exact = ( e != 0 );
   }
 
  private:
 
- BoxConstraint * f_c;  ///< the BoxConstraint
+ std::size_t f_i;      ///< the index of the BoxConstraint
  double f_l;           ///< its new lower bound
  double f_u;           ///< its new upper bound
  bool f_exact;         ///< whether the bounds are set, not tightened
@@ -214,9 +236,33 @@ class BoxBase : public BoxSolver {
 
  /// the compute() of all the BoxBase so far, which tells how many nodes a
  /// solve has evaluated
- static inline int n_compute = 0;
+ static inline std::atomic< int > n_compute = 0;
 
  };  // end( class( BoxBase ) )
+
+/*--------------------------------------------------------------------------*/
+/*------------------------------ CLASS BoxState ----------------------------*/
+/*--------------------------------------------------------------------------*/
+/// the State of a BoxRelaxation: the bounds of the box when it is taken,
+/// which tell whether it is given back at the same node
+
+class BoxState : public State {
+
+ public:
+
+ std::vector< std::pair< double , double > > box;  ///< the bounds
+
+ void deserialize( const netCDF::NcGroup & group ) override {
+  throw( std::logic_error( "BoxState::deserialize: not supported" ) );
+  }
+
+ private:
+
+ SMSpp_insert_in_factory_h;
+
+ };  // end( class( BoxState ) )
+
+SMSpp_insert_in_factory_cpp_0( BoxState );
 
 /*--------------------------------------------------------------------------*/
 /*--------------------------- CLASS BoxRelaxation --------------------------*/
@@ -246,14 +292,15 @@ class BoxRelaxation : public BoxBase , public RelaxationSolver {
   if( j == f_val.size() )
    throw( std::logic_error( "BoxRelaxation::branch: integer solution" ) );
 
-  auto & c = ( *f_box )[ j ];
   const double v = f_val[ j ];
-  Change * down = new BoundChange( & c , - Inf< double >() ,
-                                   std::floor( v ) );
-  Change * up = new BoundChange( & c , std::ceil( v ) , Inf< double >() );
+  Change * down = new BoundChange( j , - Inf< double >() , std::floor( v ) );
+  Change * up = new BoundChange( j , std::ceil( v ) , Inf< double >() );
   f_j = j;
   f_down_first = v - std::floor( v ) < 0.5;
-  trace.push_back( double( j ) + v / 1000 );
+  {
+   std::lock_guard< std::mutex > guard( trace_mutex );
+   trace.push_back( double( j ) + v / 1000 );
+   }
   if( f_down_first )
    return( std::vector< Change * >{ down , up } );
   return( std::vector< Change * >{ up , down } );
@@ -287,9 +334,38 @@ class BoxRelaxation : public BoxBase , public RelaxationSolver {
   return( f_Block->get_Solution( solc , false ) );
   }
 
+ /// the State of the box, as the RelaxationSolver at a node would give it
+ /// [see BranchAndXSolver::intNodeState]
+ State * get_State( void ) const override {
+  ++n_get;
+  auto s = new BoxState;
+  for( const auto & c : *f_box )
+   s->box.emplace_back( c.get_lhs() , c.get_rhs() );
+  return( s );
+  }
+
+ /// count the States given back, and those given at another box
+ void put_State( const State & state ) override {
+  ++n_put;
+  const auto & s = dynamic_cast< const BoxState & >( state );
+  for( std::size_t i = 0 ; i < f_box->size() ; ++i )
+   if( s.box[ i ] != std::make_pair( ( *f_box )[ i ].get_lhs() ,
+                                     ( *f_box )[ i ].get_rhs() ) ) {
+    ++n_wrong;
+    break;
+    }
+  }
+
  /// the coordinate and the value branched upon by every branch() so far,
  /// which tells the order in which the nodes are explored
  static inline std::vector< double > trace;
+ static inline std::mutex trace_mutex;  ///< for the workers
+
+ /// the States taken and given back by all the BoxRelaxation so far, and
+ /// those given back at a box other than the one they were taken at
+ static inline std::atomic< int > n_get = 0;
+ static inline std::atomic< int > n_put = 0;
+ static inline std::atomic< int > n_wrong = 0;
 
  protected:
 
@@ -754,13 +830,13 @@ void check( bool ok , const std::string & what )
 /// random data, with fixed seed: fractional bounds and a fractional
 /// unconstrained optimum in each coordinate
 
-std::vector< Coord > random_data( unsigned seed , bool max )
+std::vector< Coord > random_data( unsigned seed , bool max , int n = N )
 {
  std::mt19937 rg( seed );
  std::uniform_real_distribution< double > ul( -4 , -0.5 ) , uu( 0.5 , 4 ) ,
   ua( 0.5 , 2 ) , ub( -6 , 6 );
  std::vector< Coord > data;
- for( int i = 0 ; i < N ; ++i ) {
+ for( int i = 0 ; i < n ; ++i ) {
   const double l = ul( rg ) , u = uu( rg ) , a = ua( rg ) , b = ub( rg );
   data.push_back( { l , u , max ? - a : a , b } );
   }
@@ -868,6 +944,82 @@ Instance make( unsigned seed , bool max )
  inst.data = random_data( seed , max );
  inst.max = max;
  build( inst );
+ return( inst );
+ }
+
+/*--------------------------------------------------------------------------*/
+/// the storage of the groups and of the Objective of a BoxBlock, a base of
+/// it so that it outlives the AbstractBlock, which clear()-s them
+
+struct BoxStorage {
+ std::vector< ColVariable > f_xs;      ///< the ColVariable
+ std::vector< BoxConstraint > f_boxes;  ///< their bounds
+ FRealObjective * f_obj = nullptr;     ///< the Objective
+ explicit BoxStorage( std::size_t n ) : f_xs( n ) , f_boxes( n ) {}
+ ~BoxStorage() { delete f_obj; }
+ };
+
+/// the AbstractBlock of an instance that gives an identical copy of itself
+/// [see Block::get_R3_Block()], so that the parallel depth-first
+/// exploration can give one to each of its workers
+
+class BoxBlock : private BoxStorage , public AbstractBlock {
+
+ public:
+
+ BoxBlock( const std::vector< Coord > & data , bool max )
+  : BoxStorage( data.size() ) , AbstractBlock() , f_data( data ) ,
+    f_max( max ) {
+  add_static_variable( f_xs , "x" );
+  DQuadFunction::v_coeff_triple triples;
+  for( std::size_t i = 0 ; i < data.size() ; ++i ) {
+   f_boxes[ i ].set_variable( & f_xs[ i ] );
+   f_boxes[ i ].set_lhs( data[ i ].l );
+   f_boxes[ i ].set_rhs( data[ i ].u );
+   triples.emplace_back( & f_xs[ i ] , data[ i ].b , data[ i ].q );
+   }
+  add_static_constraint( f_boxes , "box" );
+  f_obj = new FRealObjective( this , new DQuadFunction(
+                                                    std::move( triples ) ) );
+  f_obj->set_sense( max ? Objective::eMax : Objective::eMin , eNoMod );
+  set_objective( f_obj );
+  }
+
+ /// the copy, with the bounds that the box has now
+ Block * get_R3_Block( Configuration * r3bc = nullptr ,
+                       Block * base = nullptr ,
+                       Block * father = nullptr ) override {
+  if( r3bc || base )
+   return( AbstractBlock::get_R3_Block( r3bc , base , father ) );
+  auto data = f_data;
+  for( std::size_t i = 0 ; i < data.size() ; ++i ) {
+   data[ i ].l = f_boxes[ i ].get_lhs();
+   data[ i ].u = f_boxes[ i ].get_rhs();
+   }
+  return( new BoxBlock( data , f_max ) );
+  }
+
+ DQuadFunction * function( void ) {
+  return( static_cast< DQuadFunction * >( f_obj->get_function() ) );
+  }
+
+ private:
+
+ std::vector< Coord > f_data;  ///< the data it was built out of
+ bool f_max;                   ///< whether it is a maximization
+
+ };  // end( class( BoxBlock ) )
+
+/// an instance with random data and \p n ColVariable whose Block gives a
+/// copy of itself [see BoxBlock]
+Instance make_copyable( unsigned seed , bool max , int n )
+{
+ Instance inst;
+ inst.data = random_data( seed , max , n );
+ inst.max = max;
+ auto b = new BoxBlock( inst.data , max );
+ inst.block = b;
+ inst.f = b->function();
  return( inst );
  }
 
@@ -1028,6 +1180,11 @@ void solve_and_check_usable_partial( Solver * bnx , Instance & inst ,
 void destroy( Instance & inst )
 {
  inst.block->unregister_Solvers( true );
+ if( dynamic_cast< BoxBlock * >( inst.block ) ) {  // it owns its Objective
+  delete inst.block;
+  inst.block = nullptr;
+  return;
+  }
  auto obj = inst.block->get_objective();
  delete inst.block;  // it clear()-s the Objective, which is then deleted
  delete obj;
@@ -1942,6 +2099,80 @@ void test_limits( void )
  }
 
 /*--------------------------------------------------------------------------*/
+/// the States of the RelaxationSolver given back at the father of a node
+/// [see intNodeState]: the same nodes and the same optimum as without them,
+/// and each State given back at the box it was taken at, by every strategy
+/// under both bounding protocols and by the parallel depth-first
+/// exploration, whose workers have States taken by the others
+
+void test_node_state( void )
+{
+ std::cout << "States of the nodes" << std::endl;
+ const char * method[] = { "DFS" , "BFS" , "BestFS" , "BestFSDive" ,
+                          "BestEstimate" };
+ const auto reset = []() {
+  BoxRelaxation::n_get = 0;
+  BoxRelaxation::n_put = 0;
+  BoxRelaxation::n_wrong = 0;
+  };
+ for( int m = 0 ; m < 5 ; ++m )
+  for( int p = 0 ; p < 2 ; ++p ) {
+   const std::string tag = std::string( "States, " ) + method[ m ] +
+                           ( p ? ", lazy" : ", eager" );
+   long nodes[ 2 ];
+   for( int st : { 0 , 1 } ) {
+    auto inst = make( 7 , false );
+    auto bnx = new_bnx();
+    set_int( bnx , "intSolveMethod" , m );
+    set_int( bnx , "intBoundingProtocol" , p );
+    set_int( bnx , "intNodeState" , st );
+    inst.block->register_Solver( bnx );
+    reset();
+    solve_and_check( bnx , inst , tag + ( st ? ", on" : ", off" ) );
+    nodes[ st ] = static_cast< BranchAndXSolver * >( bnx )
+                                                    ->get_evaluated_nodes();
+    if( st ) {
+     std::cout << "  nodes " << nodes[ st ] << ", States taken "
+               << BoxRelaxation::n_get << ", given back "
+               << BoxRelaxation::n_put << std::endl;
+     check( BoxRelaxation::n_put > 0 , tag + ": no State given back" );
+     check( BoxRelaxation::n_wrong == 0 , tag + ": " +
+            std::to_string( BoxRelaxation::n_wrong ) +
+            " States given back at another node" );
+     }
+    else
+     check( BoxRelaxation::n_get == 0 , tag + ": States taken when off" );
+    destroy( inst );
+    }
+   check( nodes[ 0 ] == nodes[ 1 ] , tag + ": nodes " +
+          std::to_string( nodes[ 1 ] ) + " on, " +
+          std::to_string( nodes[ 0 ] ) + " off" );
+   }
+
+ for( int K : { 2 , 4 } ) {
+  const std::string tag = "States, parallel DFS, " + std::to_string( K ) +
+                          " workers";
+  auto inst = make_copyable( 7 , false , 10 );
+  auto bnx = new_bnx();
+  set_int( bnx , "intSolveMethod" , BranchAndXSolver::DFS );
+  set_int( bnx , "intMaxThread" , K );
+  set_int( bnx , "intNodeState" , 1 );
+  inst.block->register_Solver( bnx );
+  reset();
+  solve_and_check( bnx , inst , tag );
+  std::cout << "  nodes " << static_cast< BranchAndXSolver * >( bnx )
+                                              ->get_evaluated_nodes()
+            << ", States taken " << BoxRelaxation::n_get
+            << ", given back " << BoxRelaxation::n_put << std::endl;
+  check( BoxRelaxation::n_put > 0 , tag + ": no State given back" );
+  check( BoxRelaxation::n_wrong == 0 , tag + ": " +
+         std::to_string( BoxRelaxation::n_wrong ) +
+         " States given back at another node" );
+  destroy( inst );
+  }
+ }
+
+/*--------------------------------------------------------------------------*/
 /// a parallel exploration of a Block that gives no copy of itself
 
 void test_parallel_no_copy( void )
@@ -2623,6 +2854,7 @@ int main( void )
   test_tree_log ,
   test_inner_exception ,
   test_limits ,
+  test_node_state ,
   test_parameters ,
   test_detach_reattach ,
   test_objective_change ,
