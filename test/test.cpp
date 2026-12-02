@@ -94,23 +94,28 @@ using namespace SMSpp_di_unipi_it;
 /*--------------------------------------------------------------------------*/
 /*---------------------------- CLASS BoundChange ---------------------------*/
 /*--------------------------------------------------------------------------*/
-/// the Change setting both the bounds of a BoxConstraint
+/// the Change tightening the bounds of a BoxConstraint to the given ones,
+/// or, if exact, setting them; its undo is exact, while those of the
+/// branchings tighten, so that they still split the box of a node after a
+/// Modification of the bounds of the Block
 
 class BoundChange : public Change {
 
  public:
 
  explicit BoundChange( BoxConstraint * c = nullptr , double l = 0 ,
-                       double u = 0 ) : Change() , f_c( c ) , f_l( l ) ,
-                                        f_u( u ) {}
+                       double u = 0 , bool exact = false )
+  : Change() , f_c( c ) , f_l( l ) , f_u( u ) , f_exact( exact ) {}
 
  Change * apply( Block * block , bool doUndo = false ,
                  ModParam issueMod = eNoBlck ,
                  ModParam issueAMod = eNoBlck ) override {
   auto undo = doUndo ? new BoundChange( f_c , f_c->get_lhs() ,
-                                        f_c->get_rhs() ) : nullptr;
-  f_c->set_lhs( f_l , issueMod );
-  f_c->set_rhs( f_u , issueMod );
+                                        f_c->get_rhs() , true ) : nullptr;
+  f_c->set_lhs( f_exact ? f_l : std::max( f_l , f_c->get_lhs() ) ,
+                issueMod );
+  f_c->set_rhs( f_exact ? f_u : std::min( f_u , f_c->get_rhs() ) ,
+                issueMod );
   return( undo );
   }
 
@@ -123,6 +128,7 @@ class BoundChange : public Change {
  BoxConstraint * f_c;  ///< the BoxConstraint
  double f_l;           ///< its new lower bound
  double f_u;           ///< its new upper bound
+ bool f_exact;         ///< whether the bounds are set, not tightened
 
  SMSpp_insert_in_factory_h;
 
@@ -242,8 +248,9 @@ class BoxRelaxation : public BoxBase , public RelaxationSolver {
 
   auto & c = ( *f_box )[ j ];
   const double v = f_val[ j ];
-  Change * down = new BoundChange( & c , c.get_lhs() , std::floor( v ) );
-  Change * up = new BoundChange( & c , std::ceil( v ) , c.get_rhs() );
+  Change * down = new BoundChange( & c , - Inf< double >() ,
+                                   std::floor( v ) );
+  Change * up = new BoundChange( & c , std::ceil( v ) , Inf< double >() );
   f_j = j;
   f_down_first = v - std::floor( v ) < 0.5;
   trace.push_back( double( j ) + v / 1000 );
@@ -773,20 +780,32 @@ double value( const std::vector< Coord > & data ,
  }
 
 /*--------------------------------------------------------------------------*/
-/// the integer optimum in closed form, INF ( -INF ) if there is none
+/// an integer optimal point in closed form, empty if there is none
 
-double closed_form( const std::vector< Coord > & data , bool max )
+std::vector< double > closed_point( const std::vector< Coord > & data ,
+                                    bool max )
 {
  std::vector< double > x;
  for( const auto & d : data ) {
   const double lo = std::ceil( d.l ) , hi = std::floor( d.u );
   if( lo > hi )
-   return( max ? - INF : INF );
+   return( std::vector< double >() );
   const double c = std::clamp( - d.b / ( 2 * d.q ) , lo , hi );
   const double f = std::floor( c ) , g = std::ceil( c );
   const double vf = d.q * f * f + d.b * f , vg = d.q * g * g + d.b * g;
   x.push_back( ( max ? vf >= vg : vf <= vg ) ? f : g );
   }
+ return( x );
+ }
+
+/*--------------------------------------------------------------------------*/
+/// the integer optimum in closed form, INF ( -INF ) if there is none
+
+double closed_form( const std::vector< Coord > & data , bool max )
+{
+ const auto x = closed_point( data , max );
+ if( x.empty() )
+  return( max ? - INF : INF );
  return( value( data , x ) );
  }
 
@@ -2302,6 +2321,147 @@ void test_integrality_change( void )
         "a Variable becoming continuous has kept the retained tree" );
  }
 
+/*--------------------------------------------------------------------------*/
+/// moves a bound of the coordinate i to v; the Modification says that the
+/// region may only shrink or only grow by c, or, if c is 0, is that of the
+/// BoxConstraint, which may do both
+
+void move_bound( Instance & inst , std::size_t i , bool upper , double v ,
+                 Modification::ModConcern c )
+{
+ auto & box = ( *inst.box )[ i ];
+ ( upper ? inst.data[ i ].u : inst.data[ i ].l ) = v;
+ if( ! c ) {
+  if( upper )
+   box.set_rhs( v );
+  else
+   box.set_lhs( v );
+  return;
+  }
+ if( upper )
+  box.set_rhs( v , eNoMod );
+ else
+  box.set_lhs( v , eNoMod );
+ auto mod = std::make_shared< OneVarConstraintMod >( & box , upper ?
+                                                    RowConstraintMod::eChgRHS
+                                                  : RowConstraintMod::eChgLHS
+                                                    );
+ mod->set_changes( c );
+ inst.block->add_Modification( mod );
+ }
+
+/// cuts the optimal point off, keeping integer points in the box
+void tighten( Instance & inst )
+{
+ const auto shrink = Modification::eModCnsSide | Modification::eRegnShrink;
+ const auto x = closed_point( inst.data , inst.max );
+ for( std::size_t i = 0 ; i < x.size() ; ++i )
+  if( x[ i ] > std::ceil( inst.data[ i ].l ) ) {
+   move_bound( inst , i , true , x[ i ] - 0.5 , shrink );
+   return;
+   }
+ for( std::size_t i = 0 ; i < x.size() ; ++i )
+  if( x[ i ] < std::floor( inst.data[ i ].u ) ) {
+   move_bound( inst , i , false , x[ i ] + 0.5 , shrink );
+   return;
+   }
+ }
+
+/// shifts the objective by a constant that makes it no better
+void worsen( Instance & inst )
+{
+ inst.f->set_constant_term( inst.f->get_constant_term() +
+                            ( inst.max ? -3 : 3 ) );
+ }
+
+/*--------------------------------------------------------------------------*/
+/// all the data of the instance replaced by those of another seed, by the
+/// Modification of each bound and of each term, as a reload does
+
+void reload( Instance & inst , unsigned seed )
+{
+ inst.data = random_data( seed , inst.max );
+ for( std::size_t i = 0 ; i < inst.data.size() ; ++i ) {
+  ( *inst.box )[ i ].set_rhs( inst.data[ i ].u );
+  ( *inst.box )[ i ].set_lhs( inst.data[ i ].l );
+  inst.f->modify_term( i , inst.data[ i ].b , inst.data[ i ].q );
+  }
+ }
+
+/*--------------------------------------------------------------------------*/
+/// re-solves of a retained tree after the data of the Block are all
+/// replaced, as a reload does, and after restrictions: each value is that of
+/// a solve from scratch, and the nodes evaluated by the retained tree stay
+/// within twice those from scratch, i.e., the frontier does not grow with
+/// the re-solves
+
+void test_kept_tree_growth( void )
+{
+ std::cout << "re-solves of a kept tree after reloads and restrictions"
+           << std::endl;
+ for( bool max : { false , true } ) {
+  auto kept = make( 7 , max );
+  auto scratch = make( 7 , max );
+  auto bk = new_bnx();
+  auto bs = new_bnx();
+  set_int( bk , "intReoptimize" , 1 );
+  kept.block->register_Solver( bk );
+  scratch.block->register_Solver( bs );
+  const std::string tag = max ? "max" : "min";
+  long total_k = 0 , total_s = 0;
+  bool ok = true;
+  const auto solve = [ & ]( const std::string & what ) {
+   int nk = BoxBase::n_compute;
+   const int sk = bk->compute();
+   nk = BoxBase::n_compute - nk;
+   int ns = BoxBase::n_compute;
+   const int ss = bs->compute();
+   ns = BoxBase::n_compute - ns;
+   total_k += nk;
+   total_s += ns;
+   // the constant term moved by worsen(), which closed_form() leaves out
+   const double opt = closed_form( kept.data , max ) +
+                      kept.f->get_constant_term();
+   const bool good = ( sk == Solver::kOK ) && ( ss == Solver::kOK ) &&
+                     ( std::abs( bk->get_var_value() - opt ) <= tol ) &&
+                     ( std::abs( bs->get_var_value() - opt ) <= tol );
+   ok &= good;
+   check( good , "kept tree, " + tag + ", " + what + ": status " +
+          std::to_string( sk ) + " value " +
+          std::to_string( bk->get_var_value() ) + ", from scratch " +
+          std::to_string( bs->get_var_value() ) + ", optimum " +
+          std::to_string( opt ) );
+   };
+  try {
+   solve( "first solve" );
+   for( unsigned r = 1 ; r <= 10 ; ++r ) {
+    const std::string round = "round " + std::to_string( r );
+    reload( kept , 100 + r );
+    reload( scratch , 100 + r );
+    solve( round + ", reload" );
+    for( int t = 0 ; t < 2 ; ++t ) {
+     tighten( kept );
+     tighten( scratch );
+     solve( round + ", tightened" );
+     }
+    worsen( kept );
+    worsen( scratch );
+    solve( round + ", objective no better" );
+    }
+   }
+  catch( std::exception & e ) {
+   check( false , "kept tree, " + tag + ": compute() threw " + e.what() );
+   }
+  std::cout << "  " << tag << ": nodes " << total_k << " kept / " << total_s
+            << " from scratch" << ( ok ? "  OK" : "  KO" ) << std::endl;
+  check( total_k <= 2 * total_s , "kept tree, " + tag + ": " +
+         std::to_string( total_k ) + " nodes kept, " +
+         std::to_string( total_s ) + " from scratch" );
+  destroy( kept );
+  destroy( scratch );
+  }
+ }
+
 void test_cutoff_without_incumbent()
 {
  for( int protocol : { 0 , 1 } )
@@ -2467,6 +2627,7 @@ int main( void )
   test_detach_reattach ,
   test_objective_change ,
   test_integrality_change ,
+  test_kept_tree_growth ,
   test_compute_unlock ,
   test_parallel_no_copy ,
   test_cutoff_without_incumbent ,

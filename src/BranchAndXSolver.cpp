@@ -154,6 +154,51 @@ static void forget_undo( ExploringNode * root )
   }
  }
 
+/// collapse into \p node each subtree of the retained tree under it whose
+/// leaves are all infeasible, which \p node then is; returns whether
+/// \p node is an infeasible leaf
+
+static bool collapse_infeasible( ExploringNode * node , bool minimizing )
+{
+ auto & children = node->get_children();
+ if( children.empty() )
+  return( node->is_infeasible() );
+ bool infeasible = true;
+ for( auto child : children )
+  infeasible &= collapse_infeasible( child , minimizing );
+ if( ! infeasible )
+  return( false );
+ for( auto child : children )
+  delete_tree( child );
+ children.clear();
+ node->clear_estimates();
+ node->set_infeasible( true );
+ node->set_bound( minimizing ? Inf< double >() : - Inf< double >() );
+ return( true );
+ }
+
+/// the leaves of the tree under \p node, the infeasible ones in \p inf and
+/// the others in \p sub
+
+static void collect_leaves( ExploringNode * node ,
+                            std::list< ExploringNode * > & sub ,
+                            std::list< ExploringNode * > & inf )
+{
+ if( node->get_children().empty() ) {
+  ( node->is_infeasible() ? inf : sub ).push_back( node );
+  return;
+  }
+ for( auto child : node->get_children() )
+  collect_leaves( child , sub , inf );
+ }
+
+/// whether the relaxation bounds of the nodes stay valid under \p c
+static bool bounds_stay_valid( Modification::ModConcern c , bool minimizing )
+{
+ return( minimizing ? Modification::lower_bound_stays_valid( c )
+                    : Modification::upper_bound_stays_valid( c ) );
+ }
+
 /// the time by which a solve has to end, max() if none
 using Deadline = std::chrono::steady_clock::time_point;
 
@@ -1545,6 +1590,18 @@ int BranchAndXSolver::reseedFrontier( OpenList & open ,
   infeasibleNodes.clear();
   }
 
+ // with bounds that stay valid (a region that may only shrink, an objective
+ // that may only get worse) the nodes go to the open set unevaluated with
+ // their bound, and are evaluated when extracted only if it can still
+ // improve the incumbent: those that cannot are fenced as they are
+ if( bounds_stay_valid( changes , minimizing ) ) {
+  for( auto F : frontier ) {
+   F->set_evaluated( false );
+   open.push( F );
+   }
+  return( Solver::kOK );
+  }
+
  // best (previous) bound first: the optimum almost surely lives in the first
  // few nodes, so the incumbent warms up immediately and the rest of the
  // frontier mostly just re-fences
@@ -1943,12 +2000,10 @@ int BranchAndXSolver::explore( OpenList & open , std::mutex & globalMutex ,
  // the incumbent, whatever the budgets that remain; those left when the
  // loop stopped at a fenced node are all fenced
  bool complete = true;
- std::vector< ExploringNode * > leftOpen;
  // the global relaxation bound: the best among those of the open nodes
  f_open_bound = minimizing ? Inf< double >() : - Inf< double >();
  while( ! open.empty() ) {
   auto node = open.pop();
-  leftOpen.push_back( node );
   if( fenced ) {           // fenced, as at their pop: no open bound
    record_fenced( node->get_bound() , minimizing );
    continue;
@@ -1972,9 +2027,14 @@ int BranchAndXSolver::explore( OpenList & open , std::mutex & globalMutex ,
  if( retain ) {
   // retain the tree for future reoptimizations: the nodes left in the open
   // set (early stops) are open work, and those fenced are of the fenced
-  // frontier, hence both part of the frontier to re-seed
-  subOptimalNodes.insert( subOptimalNodes.end() , leftOpen.begin() ,
-                          leftOpen.end() );
+  // frontier, hence both part of the frontier to re-seed; a subtree with
+  // only infeasible leaves is collapsed into its root first (one fenced by
+  // the bound is not: its leaves are what spares the next re-solve the
+  // evaluation of the interior)
+  collapse_infeasible( rootNode , minimizing );
+  subOptimalNodes.clear();
+  infeasibleNodes.clear();
+  collect_leaves( rootNode , subOptimalNodes , infeasibleNodes );
   f_treeRoot = rootNode;
   }
  else {
@@ -2059,6 +2119,15 @@ int BranchAndXSolver::treeSolve( std::mutex & globalMutex )
    ExploringNode::moveBetweenNodes( currentNode , rootNode , solvers );
   discardTree( rootNode , open , solvers , nullptr );
   } );
+ // a frontier to be re-evaluated whole that is larger than the nodes of
+ // the last solve from scratch costs more than a new one: the tree is
+ // discarded [see reseedFrontier()]
+ if( f_treeRoot && ( ! bounds_stay_valid( changes , minimizing ) ) &&
+     ( long( subOptimalNodes.size() +
+             ( Modification::may_grow_region( changes ) ?
+               infeasibleNodes.size() : 0 ) ) > f_scratchNodes ) )
+  discardRetainedTree();
+ const bool fromScratch = ( f_treeRoot == nullptr );
  if( f_treeRoot ) {
   delete rootNode;                  // the fresh root is not needed
   res = reseedFrontier( open , solvers , minimizing , rootNode , currentNode );
@@ -2122,8 +2191,11 @@ int BranchAndXSolver::treeSolve( std::mutex & globalMutex )
   }
 
  exploring = true;
- return( explore( open , globalMutex , solvers , minimizing , counter ,
-                  rootNode , currentNode , retain , start ) );
+ res = explore( open , globalMutex , solvers , minimizing , counter ,
+                rootNode , currentNode , retain , start );
+ if( fromScratch )
+  f_scratchNodes = f_evaluated_nodes.load( std::memory_order_relaxed );
+ return( res );
 
  }  // end( BranchAndXSolver::treeSolve )
 

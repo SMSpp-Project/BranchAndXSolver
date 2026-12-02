@@ -76,6 +76,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- the tree retained by the serial explorations no longer grows with each
+  re-solve: after a solve a subtree whose leaves are all infeasible is
+  collapsed into its root, a re-solve whose changes keep the bounds of the
+  nodes valid (a region that may only shrink, an Objective that may only
+  get worse) evaluates a node of the frontier only when it is extracted and
+  can still improve the incumbent, and a frontier to be re-evaluated whole
+  with more nodes than the last solve from scratch is discarded for a new
+  one; with a Block whose data are all replaced at each re-solve the
+  retained tree evaluated hundreds of times the nodes of a solve from
+  scratch
+
 - a re-solve out of the tree retained by the serial explorations makes
   again the undo Changes of its nodes, where it applied those made under
   the data of the previous solve, which brought back what a Modification

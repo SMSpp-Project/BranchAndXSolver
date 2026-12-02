@@ -295,7 +295,14 @@ class BranchAndXSolver : public Solver {
    * the tree valid [see keeps_tree()] re-seeds the search from the
    * re-evaluated frontier instead of re-deriving the whole tree [see
    * reseedFrontier()]; the strategy only decides the order in which the
-   * frontier is re-explored, which is that of its own open set. The
+   * frontier is re-explored, which is that of its own open set. After
+   * each solve a subtree whose leaves are all infeasible is collapsed into
+   * its root, and a frontier to be re-evaluated whole that has more nodes
+   * than the last solve from scratch has evaluated is discarded for a new
+   * solve from scratch. With the tree retained, the inner Solver are told
+   * that local fixings are not sound [see
+   * GlobalInformation::str_LocalFixingAllowed], which may make the tree of
+   * the first solve larger. The
    * parallel depth-first exploration [see ParallelDFSSolve()] does not
    * retain anything, and always solves from scratch. Note
    * that in a binary enumeration the fenced frontier is about as large as
@@ -1509,7 +1516,12 @@ class BranchAndXSolver : public Solver {
   * tree is NOT re-derived. When the changes cannot make the feasible
   * region grow [see Modification::may_grow_region()], e.g., when only the
   * Objective changes, no infeasible node can be un-fenced, and that part of
-  * the frontier is left untouched.
+  * the frontier is left untouched. When the relaxation bounds of the nodes
+  * stay valid [see Modification::lower_bound_stays_valid()], i.e., the
+  * region may only shrink and the Objective only get worse, no node is
+  * re-evaluated here: all go to \p open unevaluated with their bound, so
+  * that explore() evaluates only those that can still improve the
+  * incumbent when extracted, and fences the others as they are.
   *
   * The re-opened nodes are handed to \p open respecting its discipline (a
   * LIFO stack receives them in reverse), exactly as explore() does with the
@@ -1630,6 +1642,10 @@ class BranchAndXSolver : public Solver {
 
  /// node evaluations in the current compute(), also shared by DFS workers
  std::atomic< long > f_evaluated_nodes{ 0 };
+
+ /// the node evaluations of the last serial solve from scratch, against
+ /// which a retained frontier to re-evaluate is weighed [see treeSolve()]
+ long f_scratchNodes = 0;
 
  /// residual node budget of the current solve (from intMaxNodes), consumed
  /// by the exploration
