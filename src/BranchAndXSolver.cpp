@@ -2236,8 +2236,14 @@ int BranchAndXSolver::treeSolve( std::mutex & globalMutex , bool resume )
 {
  auto * solvers = new std::list< ChangeSolver * >();
  bool minimizing;
- initializeVariables( solvers , &f_RelaxationSolvers , &f_HeuristicSolvers ,
-                      minimizing );
+ try {        // with no RelaxationSolver it throws
+  initializeVariables( solvers , &f_RelaxationSolvers , &f_HeuristicSolvers ,
+                       minimizing );
+  }
+ catch( ... ) {
+  delete solvers;
+  throw;
+  }
 
  auto start = std::chrono::high_resolution_clock::now();
  int counter = 0;
