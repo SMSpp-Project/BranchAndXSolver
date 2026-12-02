@@ -79,6 +79,7 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <chrono>
 #include <tuple>
 #include <vector>
 
@@ -416,6 +417,52 @@ class BoxThrow : public BoxRelaxation
  };
 
 SMSpp_insert_in_factory_cpp_0( BoxThrow );
+
+/// the BoxRelaxation whose compute() takes 2 milliseconds, or its own time
+/// limit if smaller, in which case it stops with its (valid) bound and no
+/// solution: the time budget of a solve then interrupts an evaluation
+class BoxSlow : public BoxRelaxation
+{
+ public:
+ using BoxRelaxation::set_par;
+ void set_par( idx_type par , double value ) override {
+  if( par == Solver::dblMaxTime )
+   limit = value;
+  else
+   BoxRelaxation::set_par( par , value );
+  }
+ double get_dbl_par( idx_type par ) const override {
+  return( par == Solver::dblMaxTime ? limit
+                                     : BoxRelaxation::get_dbl_par( par ) );
+  }
+ int compute( bool changedvars = true ) override {
+  cut = limit < 0.002;
+  std::this_thread::sleep_for( std::chrono::duration< double >(
+                                         cut ? std::max( limit , 0.0 ) :
+                                         0.002 ) );
+  const int status = BoxRelaxation::compute( changedvars );
+  if( cut && ( status == kOK ) ) {
+   ++n_cut;
+   return( kStopTime );
+   }
+  return( status );
+  }
+ bool has_var_solution( void ) override {
+  return( ( ! cut ) && BoxRelaxation::has_var_solution() );
+  }
+ bool has_true_var_solution( void ) override {
+  return( ( ! cut ) && BoxRelaxation::has_true_var_solution() );
+  }
+ /// the compute() stopped by their time limit so far
+ static inline std::atomic< int > n_cut = 0;
+
+ private:
+ double limit = std::numeric_limits< double >::infinity();
+ bool cut = false;  ///< whether the last compute() was stopped
+ SMSpp_insert_in_factory_h;
+ };
+
+SMSpp_insert_in_factory_cpp_0( BoxSlow );
 
 /*--------------------------------------------------------------------------*/
 /*---------------------------- CLASS BoxRounding ---------------------------*/
@@ -2068,7 +2115,8 @@ void test_limits( void )
 {
  std::cout << "node and time limits" << std::endl;
  // the next compute() goes on, nothing having changed, once the budget is
- // lifted: from scratch, or from the retained tree [see intReoptimize]
+ // lifted, from the frontier of the stopped solve, retained tree or not
+ // [see intReoptimize]
  for( int reopt : { 0 , 1 } )
   for( bool max : { false , true } ) {
    const std::string tag = std::string( max ? ", max" : ", min" ) +
@@ -2168,6 +2216,148 @@ void test_node_state( void )
   check( BoxRelaxation::n_wrong == 0 , tag + ": " +
          std::to_string( BoxRelaxation::n_wrong ) +
          " States given back at another node" );
+  destroy( inst );
+  }
+ }
+
+/*--------------------------------------------------------------------------*/
+/// a solve stopped by a budget and resumed by the next compute() [see
+/// "Stopping and resuming" in BranchAndXSolver.h]: serial to serial (both
+/// bounding protocols), serial to parallel with 4 workers, parallel with 4
+/// workers to parallel with 2 and to serial, the States of the nodes on and
+/// a stop by time; the resumed solve finds the optimum, and the nodes of
+/// the stopped solve and of the resumed one add up to about those of a
+/// solve from scratch. A change of the Objective in between discards the
+/// frontier, and the next solve is that of the new data
+
+void test_resume( void )
+{
+ std::cout << "a stopped solve resumed" << std::endl;
+ const auto nodes = []( Solver * bnx ) {
+  return( static_cast< BranchAndXSolver * >( bnx )->get_evaluated_nodes() );
+  };
+ // the exploration of a solve: strategy, bounding protocol and workers
+ struct Run {
+  int method , protocol , K;
+  };
+ const auto set = [ & ]( Solver * bnx , const Run & r ) {
+  set_int( bnx , "intSolveMethod" , r.method );
+  set_int( bnx , "intBoundingProtocol" , r.protocol );
+  set_int( bnx , "intMaxThread" , r.K );
+  };
+ const auto name = []( const Run & r ) {
+  const char * method[] = { "DFS" , "BFS" , "BestFS" , "BestFSDive" ,
+                           "BestEstimate" };
+  return( std::string( method[ r.method ] ) +
+          ( r.protocol ? " lazy" : "" ) +
+          ( r.K > 1 ? " K=" + std::to_string( r.K ) : "" ) );
+  };
+ using BXS = BranchAndXSolver;
+ const Run serialBest{ BXS::BestFS , BXS::Eager , 0 };
+ const Run serialLazy{ BXS::BestFS , BXS::Lazy , 0 };
+ const Run serialDFS{ BXS::DFS , BXS::Eager , 0 };
+ const Run par4{ BXS::DFS , BXS::Eager , 4 };
+ const Run par2{ BXS::DFS , BXS::Eager , 2 };
+ // the solve from scratch, the solve stopped after a third of its nodes
+ // and the resumed ones, the last of which has no budget
+ const auto chain = [ & ]( const Run & first ,
+                           const std::vector< Run > & then ,
+                           int states , bool exact ) {
+  std::string tag = "resume, " + name( first );
+  for( const auto & r : then )
+   tag += " -> " + name( r );
+  if( states )
+   tag += ", States";
+  long scratch;
+  {
+   auto inst = make_copyable( 7 , false , 10 );
+   auto bnx = new_bnx();
+   set( bnx , first );
+   inst.block->register_Solver( bnx );
+   solve_and_check( bnx , inst , tag + ", from scratch" );
+   scratch = nodes( bnx );
+   destroy( inst );
+   }
+  auto inst = make_copyable( 7 , false , 10 );
+  auto bnx = new_bnx();
+  set( bnx , first );
+  set_int( bnx , "intNodeState" , states );
+  set_int( bnx , "intMaxNodes" , std::max( 2L , scratch / 3 ) );
+  inst.block->register_Solver( bnx );
+  BoxRelaxation::n_wrong = 0;
+  solve_and_check_stop( bnx , inst , Solver::kStopIter , tag + ", stopped" );
+  long total = nodes( bnx );
+  for( std::size_t i = 0 ; i < then.size() ; ++i ) {
+   set( bnx , then[ i ] );
+   if( i + 1 < then.size() )
+    solve_and_check_stop( bnx , inst , Solver::kStopIter ,
+                          tag + ", resumed " + std::to_string( i + 1 ) );
+   else {
+    set_int( bnx , "intMaxNodes" , 0 );
+    solve_and_check( bnx , inst , tag + ", resumed" );
+    }
+   total += nodes( bnx );
+   }
+  std::cout << "  nodes " << total << " stopped and resumed, " << scratch
+            << " from scratch" << std::endl;
+  if( exact )
+   check( total == scratch , tag + ": " + std::to_string( total ) +
+          " nodes, " + std::to_string( scratch ) + " from scratch" );
+  else
+   check( total <= 2 * scratch + 8 , tag + ": " + std::to_string( total ) +
+          " nodes, " + std::to_string( scratch ) + " from scratch" );
+  check( BoxRelaxation::n_wrong == 0 , tag + ": States given back at "
+         "another node" );
+  destroy( inst );
+  };
+
+ // the serial ones go on exactly where they stopped
+ chain( serialBest , { serialBest } , 0 , true );
+ chain( serialLazy , { serialLazy } , 0 , true );
+ chain( serialDFS , { serialDFS } , 1 , true );
+ chain( serialBest , { par4 } , 0 , false );
+ chain( serialLazy , { par4 } , 1 , false );
+ chain( par4 , { par4 } , 0 , false );
+ chain( par4 , { par2 } , 1 , false );
+ chain( par4 , { par2 , serialBest } , 0 , false );
+ chain( par4 , { serialLazy } , 0 , false );
+
+ // a stop by time, with a relaxation that takes 2 milliseconds a node,
+ // which may interrupt an evaluation; resumed by the other exploration
+ for( const Run & r : { serialBest , serialLazy , par4 } ) {
+  const std::string tag = "resume, " + name( r ) + ", stopped by time";
+  auto inst = make_copyable( 7 , false , 10 );
+  auto bnx = new_bnx( "InnerBSCfg-slow.txt" );
+  set( bnx , r );
+  const auto t = bnx->dbl_par_str2idx( "dblMaxTime" );
+  bnx->set_par( t , 0.05 );
+  inst.block->register_Solver( bnx );
+  BoxSlow::n_cut = 0;
+  solve_and_check_stop( bnx , inst , Solver::kStopTime , tag );
+  const long stopped = nodes( bnx );
+  const int cut = BoxSlow::n_cut;
+  bnx->set_par( t , INF );
+  set( bnx , r.K > 1 ? serialBest : par4 );
+  solve_and_check( bnx , inst , tag + ", resumed" );
+  std::cout << "  nodes " << stopped << " stopped (" << cut
+            << " interrupted), " << nodes( bnx ) << " resumed" << std::endl;
+  destroy( inst );
+  }
+
+ // a change in between: the frontier is discarded
+ {
+  auto inst = make( 7 , false );
+  auto bnx = new_bnx();
+  set_int( bnx , "intMaxNodes" , 3 );
+  inst.block->register_Solver( bnx );
+  solve_and_check_stop( bnx , inst , Solver::kStopIter ,
+                        "resume, then a change, stopped" );
+  for( int i : { 0 , 3 } ) {
+   inst.data[ i ].b += 5;
+   inst.f->modify_term( i , inst.data[ i ].b , inst.data[ i ].q );
+   }
+  set_int( bnx , "intMaxNodes" , 0 );
+  solve_and_check( bnx , inst , "resume, then a change, solved" );
   destroy( inst );
   }
  }
@@ -2855,6 +3045,7 @@ int main( void )
   test_inner_exception ,
   test_limits ,
   test_node_state ,
+  test_resume ,
   test_parameters ,
   test_detach_reattach ,
   test_objective_change ,

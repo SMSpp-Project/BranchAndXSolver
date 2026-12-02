@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- a solve of the explorations of `BranchAndXSolver` stopped by a budget
+  (`intMaxNodes`, `dblMaxTime`) keeps its frontier (the open nodes and, for
+  the parallel depth-first exploration, the pool, what each worker has left
+  of its subtree and the nodes whose evaluation the time budget has
+  interrupted, all hanging off the tree), the incumbent, the bound of the
+  closed region and the nodes set aside unresolved, and the next `compute()`
+  with no `Modification` in between goes on from there, by the exploration
+  and with the workers set then; the bound of a stopped parallel solve is
+  that of its frontier rather than that of the root
+
 - the parameter `intNodeState` of `BranchAndXSolver`: when not 0, the
   `State` of each inner `RelaxationSolver` after the evaluation of a node
   kept to be branched is saved in the node and given back by `put_State()`

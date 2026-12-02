@@ -237,6 +237,26 @@ namespace SMSpp_di_unipi_it
  * sequential search would enter (and vice versa), hence speedups may be
  * superlinear as well as below one.
  *
+ * \par Stopping and resuming.
+ * A solve of the explorations of this class stopped by a budget
+ * (intMaxNodes, dblMaxTime) keeps its frontier: the open nodes and, for the
+ * parallel depth-first exploration, the nodes of the pool, what is left of
+ * the subtree that each worker was exploring (the branches not explored
+ * yet along its depth-first path, hung off the tree as nodes, so that their
+ * path of Changes from the root is known) and the nodes whose evaluation
+ * the time budget has interrupted, which are kept as they were; besides,
+ * the incumbent and its Solution, the bound of the closed region and the
+ * nodes set aside unresolved are kept. Each region not explored yet is in
+ * the frontier once, hence the bound of get_lb() / get_ub() is the best
+ * among those of the closed region, of the frontier and of the incumbent.
+ * The next compute() with no Modification in between goes on from that
+ * frontier rather than from the root, by the exploration and with the
+ * workers [see intMaxThread] that are set then, and with the whole budgets
+ * again; a Modification, or anything else that makes compute() start
+ * anew (say, a new cutoff), discards the frontier, while a tree retained
+ * for reoptimization stays [see intReoptimize]. The branch-and-bound of
+ * PBeFS keeps no frontier [see intTreeExplorer].
+ *
  * \par Tightening.
  * Any tightening of the relaxation (preprocessing, reduced-cost fixing,
  * cuts) is done by the RelaxationSolver on its own terms, which reads what
@@ -311,9 +331,11 @@ class BranchAndXSolver : public Solver {
    * solve from scratch. With the tree retained, the inner Solver are told
    * that local fixings are not sound [see
    * GlobalInformation::str_LocalFixingAllowed], which may make the tree of
-   * the first solve larger. The
-   * parallel depth-first exploration [see ParallelDFSSolve()] does not
-   * retain anything, and always solves from scratch. Note
+   * the first solve larger. The parallel depth-first exploration [see
+   * ParallelDFSSolve()] retains nothing for reoptimization, and solves from
+   * scratch after any change; the frontier of a solve stopped by a budget
+   * is another matter (see "Stopping and resuming" in the class
+   * description). Note
    * that in a binary enumeration the fenced frontier is about as large as
    * the interior, so this pays off when evaluating a node is expensive
    * (say, LP-like relaxations) and/or few nodes re-open, while for very
@@ -512,7 +534,9 @@ class BranchAndXSolver : public Solver {
   * - intMaxNodes [no limit]: the budget of tree nodes a solve may explore;
   *   <= 0 means no limit. It is the enumerative counterpart of the inherited
   *   intMaxIter (a node is not an iteration: a node may take several inner
-  *   iterations), which is left to the inner Solvers.
+  *   iterations), which is left to the inner Solvers. A solve stopped by it,
+  *   or by dblMaxTime, is resumed by the next compute() if nothing changes
+  *   in between (see "Stopping and resuming" in the class description).
   *
   * - intTreeExplorer [OwnExplorer]: who explores the tree (see
   *   TreeExplorer): the explorations of this class, or the branch-and-bound
@@ -836,6 +860,9 @@ class BranchAndXSolver : public Solver {
 /*--------------------------------------------------------------------------*/
 
  /// solve the problem encoded in the Block with Branch-and-Bound
+ /** A solve stopped by a budget, with nothing changed since, is resumed
+  * from its frontier rather than started anew (see "Stopping and resuming"
+  * in the class description). */
 
  int compute( bool changedvars = true ) override;
 
@@ -872,9 +899,10 @@ class BranchAndXSolver : public Solver {
   * i.e., the smallest among the relaxation bounds of the nodes left open and
   * the incumbent, which is the incumbent itself once the enumeration has been
   * completed; a node not evaluated yet has the relaxation bound of its father,
-  * hence the bound is finite as soon as the root has been. An exploration
-  * stopped by a budget with the parallel depth-first search [see
-  * intSolveMethod] claims no bound on the side of the open nodes. */
+  * hence the bound is finite as soon as the root has been; after a stop by
+  * a budget, the nodes left open are those of the frontier that the next
+  * compute() goes on from (see "Stopping and resuming" in the class
+  * description). */
 
  OFValue get_lb( void ) override;
 
@@ -1454,9 +1482,21 @@ class BranchAndXSolver : public Solver {
   * off the claimed node, which always outlives them, keeping their path
   * replayable and the final cleanup single-owner. Plain std::thread is
   * used on purpose: at this granularity (one whole subtree per claim) a
-  * task framework would add nothing. */
+  * task framework would add nothing.
+  *
+  * A worker claiming a node moves its Solver there by the Changes of the
+  * path from the root, with undo Changes of its own, so that any node
+  * hanging off the tree can be claimed; a node not evaluated yet (left by
+  * a stop) is evaluated first, from the States of its father [see
+  * intNodeState]. When a budget stops the workers, what they leave (the
+  * nodes of the pool, the fragments of the subtrees they were exploring
+  * [see workerDFS()], the branches of the claimed nodes not explored yet
+  * and the nodes whose evaluation has been interrupted) hangs off the tree,
+  * which is kept with them as the frontier [see f_resumeOpen]; with
+  * \p resume true there is no ramp-up, and the pool starts from the
+  * frontier of the previous solve. */
 
- int ParallelDFSSolve( std::mutex & globalMutex , int K );
+ int ParallelDFSSolve( std::mutex & globalMutex , int K , bool resume );
 
 /*--------------------------------------------------------------------------*/
  /// the exploration of the tree by the branch-and-bound of PBeFS
@@ -1489,9 +1529,19 @@ class BranchAndXSolver : public Solver {
  static void checkPBeFSScheme( const std::string & name );
 
 /*--------------------------------------------------------------------------*/
- /// delete the tree retained for reoptimization (if any) and its frontier
+ /// delete the tree retained for reoptimization (if any) and its frontier,
+ /// and the frontier of a solve stopped by a budget [see f_resumeOpen]
 
  void discardRetainedTree( void );
+
+/*--------------------------------------------------------------------------*/
+ /// forget the frontier of a solve stopped by a budget, which a change has
+ /// made useless [see f_resumeOpen]
+ /** The tree goes with it if it was kept only for that frontier; one that
+  * is retained for reoptimization stays [see intReoptimize], without the
+  * States of its nodes [see intNodeState]. */
+
+ void dropResume( void );
 
 /*--------------------------------------------------------------------------*/
  /// whether the time budget of the current solve is over
@@ -1514,7 +1564,13 @@ class BranchAndXSolver : public Solver {
  /** The recursive core of one worker of ParallelDFSSolve(): a depth-first
   * exploration on the worker's own Solver set, with the shared
   * incumbent updated under \p incumbentMutex, a shared atomic node budget
-  * and a wall-clock deadline. */
+  * and a wall-clock deadline. When a budget stops it, \p frag is what is
+  * left of the subtree of \p currentNode, a tree of ExploringNode with no
+  * father whose root owns the Change of \p currentNode: \p currentNode
+  * itself, not evaluated, if the stop comes before or during its
+  * evaluation, otherwise \p currentNode, evaluated, with what is left of
+  * the child being explored and the branches not explored yet, not
+  * evaluated; nullptr if nothing is left. */
 
  int workerDFS( Node * currentNode , std::list< ChangeSolver * > & solvers ,
                 std::vector< std::pair< RelaxationSolver * ,
@@ -1524,7 +1580,7 @@ class BranchAndXSolver : public Solver {
                 bool minimizing , std::mutex & incumbentMutex ,
                 std::atomic< int > & nodeBdg ,
                 std::chrono::steady_clock::time_point deadline ,
-                int & nameCounter );
+                int & nameCounter , ExploringNode * & frag );
 
 /*--------------------------------------------------------------------------*/
  /// solve the tree with the exploration strategy that is set
@@ -1536,9 +1592,12 @@ class BranchAndXSolver : public Solver {
   * hands it to the shared loop [see explore()]. The strategies differ in
   * nothing else.
   *  @param globalMutex mutex protecting the shared state of this class
+  *  @param resume true to seed it with the frontier of the previous solve,
+  *         stopped by a budget [see f_resumeOpen], whatever the
+  *         exploration that has left it
   *  @return the sol_type [see Solver.h] of the computation */
 
- int treeSolve( std::mutex & globalMutex );
+ int treeSolve( std::mutex & globalMutex , bool resume );
 
 /*--------------------------------------------------------------------------*/
  /// the single serial tree exploration, driven by the open-list discipline
@@ -1688,8 +1747,20 @@ class BranchAndXSolver : public Solver {
   * set_Block(). */
  std::atomic< bool > * f_lfaCell;
 
- /// the root of the tree retained for reoptimization, nullptr if none
+ /// the root of the tree retained for reoptimization, or kept for the
+ /// frontier of a solve stopped by a budget [see f_resumeOpen], nullptr if
+ /// none
  ExploringNode * f_treeRoot;
+
+ /// the open nodes of a solve stopped by a budget, leaves of the tree of
+ /// f_treeRoot, in the order in which they are to be explored, empty if
+ /// there is none: the frontier that the next compute() goes on from if
+ /// nothing has changed in between [see compute()]
+ std::vector< ExploringNode * > f_resumeOpen;
+
+ /// whether the tree of f_treeRoot is kept only for f_resumeOpen, rather
+ /// than retained for reoptimization [see intReoptimize]
+ bool f_resumeOnly = false;
 
  /// node evaluations in the current compute(), also shared by DFS workers
  std::atomic< long > f_evaluated_nodes{ 0 };
@@ -1887,6 +1958,13 @@ class Node {
  /// return the Change that leads to this node
  Change * get_f_change( void ) const { return( f_change ); }
 
+ /// give up the Change that leads to this node, which the caller now owns
+ Change * release_f_change( void ) {
+  auto c = f_change;
+  f_change = nullptr;
+  return( c );
+  }
+
  /// the States to give the RelaxationSolver before this node is evaluated,
  /// those of its father, nullptr if none [see
  /// BranchAndXSolver::intNodeState]
@@ -2082,6 +2160,9 @@ class ExploringNode : public Node {
 
  /// getter for the level of the node
  int get_level( void ) const { return( level ); }
+
+ /// setter for the level of the node
+ void set_level( int l ) { level = l; }
 
  /// getter for the parent node
  ExploringNode * get_parent( void ) const { return( parent ); }
