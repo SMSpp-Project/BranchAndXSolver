@@ -254,8 +254,10 @@ namespace SMSpp_di_unipi_it
  * workers [see intMaxThread] that are set then, and with the whole budgets
  * again; a Modification, or anything else that makes compute() start
  * anew (say, a new cutoff), discards the frontier, while a tree retained
- * for reoptimization stays [see intReoptimize]. The branch-and-bound of
- * PBeFS keeps no frontier [see intTreeExplorer].
+ * for reoptimization stays [see intReoptimize]. The frontier can also be
+ * written to a file [see strCheckpointFile], out of which another
+ * BranchAndXSolver on the same Block goes on [see strRestartFile]. The
+ * branch-and-bound of PBeFS keeps no frontier [see intTreeExplorer].
  *
  * \par Tightening.
  * Any tightening of the relaxation (preprocessing, reduced-cost fixing,
@@ -366,6 +368,9 @@ class BranchAndXSolver : public Solver {
   /// name of the BlockSolverConfig file providing the inner Solver
   strNameOfBlockSolverConfigurationFile = strLastAlgPar ,
   strPBeFSScheme ,                 ///< the scheme of PBeFS
+  strCheckpointFile ,              ///< where a stopped solve writes its
+                                   ///< frontier
+  strRestartFile ,                 ///< the frontier a solve starts from
   strLastBXSPar                    ///< first allowed new string parameter
   };
 
@@ -723,6 +728,33 @@ class BranchAndXSolver : public Solver {
   *   PBeFS can be named [see bb_scheme() in PBeFS]; an unknown name throws
   *   std::invalid_argument.
   *
+  * - strCheckpointFile [""]: the netCDF file to which a solve of the
+  *   explorations of this class stopped by a budget writes its frontier
+  *   (see "Stopping and resuming" in the class description), replacing
+  *   what the file had: each open node as the sequence of the Changes of
+  *   its path from the root [see Change::serialize()], top-down, with its
+  *   relaxation bound, and then the incumbent with its Solution, the bound
+  *   of the closed region and the bounds of the nodes set aside unresolved.
+  *   A Change that cannot be serialized, i.e., one whose serialize() throws
+  *   or whose class cannot read back [see Change::deserialize()] what it
+  *   has written, makes compute() throw std::logic_error, the frontier
+  *   staying in memory. The States of the nodes [see intNodeState] are not
+  *   written. The empty name (the default) writes nothing.
+  *
+  * - strRestartFile [""]: the netCDF file, written as strCheckpointFile
+  *   says, out of which the next compute() of the explorations of this
+  *   class rebuilds the frontier, by deserializing the Changes of each
+  *   node, together with the incumbent, its Solution and the bounds, and
+  *   goes on from it as from the frontier of a solve of its own stopped by
+  *   a budget, by the exploration and with the workers set then; the file
+  *   is read once, by that compute(), which discards whatever else it had.
+  *   The Block must be the one the file was written from, which cannot be
+  *   checked but for the sense of the Objective; a node is rebuilt as a
+  *   path of its own from the root, not evaluated, so that the open nodes
+  *   are evaluated again. A file that cannot be read makes compute() throw
+  *   std::invalid_argument, a Change that cannot be read back
+  *   std::logic_error. The empty name (the default) reads nothing.
+  *
   * The string parameters are taken by the rvalue version, which the one
   * taking a const reference forwards to [see ThinComputeInterface]. */
 
@@ -730,6 +762,15 @@ class BranchAndXSolver : public Solver {
   if( par == strPBeFSScheme ) {
    checkPBeFSScheme( value );
    pbefsScheme = std::move( value );
+   return;
+   }
+  if( par == strCheckpointFile ) {
+   checkpointFile = std::move( value );
+   return;
+   }
+  if( par == strRestartFile ) {
+   restartFile = std::move( value );
+   f_restartPending = ! restartFile.empty();
    return;
    }
   if( par != strNameOfBlockSolverConfigurationFile ) {
@@ -1043,6 +1084,10 @@ class BranchAndXSolver : public Solver {
    static const std::string dfltScheme = "stealing";
    return( dfltScheme );
    }
+  if( ( par == strCheckpointFile ) || ( par == strRestartFile ) ) {
+   static const std::string none;
+   return( none );
+   }
   return( Solver::get_dflt_str_par( par ) );
   }
 
@@ -1097,6 +1142,10 @@ class BranchAndXSolver : public Solver {
    return( nameRS );
   if( par == strPBeFSScheme )
    return( pbefsScheme );
+  if( par == strCheckpointFile )
+   return( checkpointFile );
+  if( par == strRestartFile )
+   return( restartFile );
   return( Solver::get_str_par( par ) );
   }
 
@@ -1135,6 +1184,10 @@ class BranchAndXSolver : public Solver {
    return( strNameOfBlockSolverConfigurationFile );
   if( name == "strPBeFSScheme" )
    return( strPBeFSScheme );
+  if( name == "strCheckpointFile" )
+   return( strCheckpointFile );
+  if( name == "strRestartFile" )
+   return( strRestartFile );
   return( Solver::str_par_str2idx( name ) );
   }
 
@@ -1179,6 +1232,14 @@ class BranchAndXSolver : public Solver {
    }
   if( idx == strPBeFSScheme ) {
    static const std::string par = "strPBeFSScheme";
+   return( par );
+   }
+  if( idx == strCheckpointFile ) {
+   static const std::string par = "strCheckpointFile";
+   return( par );
+   }
+  if( idx == strRestartFile ) {
+   static const std::string par = "strRestartFile";
    return( par );
    }
   return( Solver::str_par_idx2str( idx ) );
@@ -1544,6 +1605,18 @@ class BranchAndXSolver : public Solver {
  void dropResume( void );
 
 /*--------------------------------------------------------------------------*/
+ /// write the frontier of a solve stopped by a budget to strCheckpointFile
+
+ void writeCheckpoint( void );
+
+/*--------------------------------------------------------------------------*/
+ /// rebuild the frontier out of strRestartFile [see f_resumeOpen]
+ /** Everything is read before anything is changed: if the file cannot be
+  * read, this throws and the BranchAndXSolver is as it was. */
+
+ void readRestart( void );
+
+/*--------------------------------------------------------------------------*/
  /// whether the time budget of the current solve is over
 
  [[nodiscard]] bool out_of_time( void ) const {
@@ -1799,6 +1872,13 @@ class BranchAndXSolver : public Solver {
  int pbefsRaceNodes = 0;   ///< see intPBeFSRaceNodes
 
  int nodeState = 0;        ///< see intNodeState
+
+ std::string checkpointFile;  ///< see strCheckpointFile
+
+ std::string restartFile;     ///< see strRestartFile
+
+ /// whether the next compute() reads restartFile [see strRestartFile]
+ bool f_restartPending = false;
 
  std::vector< int > pbefsRace;  ///< see vintPBeFSRace
 

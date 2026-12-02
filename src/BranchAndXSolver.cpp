@@ -1477,6 +1477,13 @@ int BranchAndXSolver::compute( bool changedvars )
  const double old_open_bound = f_open_bound;
  if( f_state == kStillRunning )
   return( kError );
+ // the frontier of a file [see strRestartFile], read once and before
+ // anything else, so that a file that cannot be read leaves all as it was
+ const bool restarted = f_restartPending && ( treeExplorer == OwnExplorer );
+ if( restarted ) {
+  f_restartPending = false;
+  readRestart();
+  }
  f_state = kStillRunning;
  f_evaluated_nodes.store( 0 , std::memory_order_relaxed );
  // no bound until an exploration says otherwise [see explore()]
@@ -1515,8 +1522,9 @@ int BranchAndXSolver::compute( bool changedvars )
  // whatever the exploration and the workers now: what it has closed, the
  // regions set aside unresolved and the incumbent are those it has left;
  // otherwise everything starts anew
- const bool resume = ( changes == 0 ) && ( ! f_resumeOpen.empty() ) &&
-                     ( ! astar );
+ const bool resume = restarted || ( ( changes == 0 ) &&
+                                    ( ! f_resumeOpen.empty() ) &&
+                                    ( ! astar ) );
  if( ! resume ) {
   f_fenced_bound.store( f_Block->get_objective_sense() == Objective::eMax
 			  ? -Inf< double >()
@@ -1535,7 +1543,7 @@ int BranchAndXSolver::compute( bool changedvars )
 
  // nothing changed since the last solve, which has ended: its answer
  // stands; one stopped by a budget goes on instead [see Solver::kStopTime]
- if( ( changes == 0 ) &&
+ if( ( ! resume ) && ( changes == 0 ) &&
      ( ( old_state == kOK ) || ( old_state == kInfeasible ) ||
        ( old_state == kUnbounded ) ) ) {
   f_state = old_state;
@@ -1610,6 +1618,9 @@ int BranchAndXSolver::compute( bool changedvars )
              << get_evaluated_nodes() << std::endl;
 
  changes = 0;
+ // a stop by a budget leaves a frontier, which goes to the file too
+ if( ( ! checkpointFile.empty() ) && ( ! f_resumeOpen.empty() ) )
+  writeCheckpoint();
  return( f_state );
 
  }  // end( BranchAndXSolver::compute )
@@ -3273,6 +3284,181 @@ void BranchAndXSolver::discardRetainedTree( void )
  infeasibleNodes.clear();
 
  }  // end( BranchAndXSolver::discardRetainedTree )
+
+/*--------------------------------------------------------------------------*/
+// the frontier in a netCDF file [see strCheckpointFile]: the attributes
+// "type", "minimizing", "incumbent", "closed_bound", "unresolved_status"
+// and "NumNodes" of the file, the bounds of the nodes set aside unresolved
+// in the variable "Unresolved" (on the dimension "NumUnresolved", if any),
+// the Solution of the incumbent in the group "Solution" (if any), and the
+// k-th open node in the group "Node_k", with the attributes "bound" and
+// "depth" and the j-th Change of its path from the root in the group
+// "Change_j"
+
+static const char * const checkpoint_type = "BranchAndXSolverFrontier";
+
+void BranchAndXSolver::writeCheckpoint( void )
+{
+ static const std::string _prfx = "BranchAndXSolver::writeCheckpoint: ";
+ const bool minimizing =
+  ( f_Block->get_objective_sense() != Objective::eMax );
+ netCDF::NcFile f( checkpointFile , netCDF::NcFile::replace );
+ f.putAtt( "type" , std::string( checkpoint_type ) );
+ f.putAtt( "minimizing" , netCDF::NcInt() , minimizing ? 1 : 0 );
+ f.putAtt( "incumbent" , netCDF::NcDouble() , bestBound );
+ f.putAtt( "closed_bound" , netCDF::NcDouble() ,
+           f_fenced_bound.load( std::memory_order_relaxed ) );
+ f.putAtt( "unresolved_status" , netCDF::NcInt() , f_unresolved_status );
+ f.putAtt( "NumNodes" , netCDF::NcInt() , int( f_resumeOpen.size() ) );
+ if( ! v_unresolved.empty() ) {
+  auto d = f.addDim( "NumUnresolved" , v_unresolved.size() );
+  f.addVar( "Unresolved" , netCDF::NcDouble() , d ).putVar(
+                                                     v_unresolved.data() );
+  }
+ if( has_var_solution() ) {
+  auto g = f.addGroup( "Solution" );
+  bestSolution->serialize( g );
+  }
+
+ std::vector< const Change * > path;
+ for( std::size_t k = 0 ; k < f_resumeOpen.size() ; ++k ) {
+  auto node = f_resumeOpen[ k ];
+  path.clear();
+  for( auto n = node ; n ; n = n->get_parent() )
+   if( n->get_f_change() )
+    path.push_back( n->get_f_change() );
+  auto g = f.addGroup( "Node_" + std::to_string( k ) );
+  g.putAtt( "bound" , netCDF::NcDouble() , node->get_bound() );
+  g.putAtt( "depth" , netCDF::NcInt() , int( path.size() ) );
+  for( std::size_t j = 0 ; j < path.size() ; ++j ) {
+   const auto ch = path[ path.size() - 1 - j ];
+   auto cg = g.addGroup( "Change_" + std::to_string( j ) );
+   // what is written has to be read back: the serialize() of the base
+   // Change writes the type alone, out of which a Change with data of its
+   // own cannot be made again
+   try {
+    ch->serialize( cg );
+    std::unique_ptr< Change > back( Change::new_Change( ch->classname() ) );
+    back->deserialize( cg );
+    }
+   catch( const std::exception & e ) {
+    throw( std::logic_error( _prfx + "a Change " + ch->classname() +
+                             " of the frontier cannot be serialized (" +
+                             e.what() + ")" ) );
+    }
+   }
+  }
+ }  // end( BranchAndXSolver::writeCheckpoint )
+
+/*--------------------------------------------------------------------------*/
+
+void BranchAndXSolver::readRestart( void )
+{
+ static const std::string _prfx = "BranchAndXSolver::readRestart: ";
+ const bool minimizing =
+  ( f_Block->get_objective_sense() != Objective::eMax );
+
+ // the tree being built, deleted if the file cannot be read
+ std::unique_ptr< ExploringNode , void ( * )( ExploringNode * ) > root(
+                  new ExploringNode( nullptr , nullptr , 0 ) , delete_tree );
+ std::vector< ExploringNode * > open;
+ std::unique_ptr< Solution > sol;
+ std::vector< double > unresolved;
+ double incumbent , closed;
+ int status;
+ try {
+  netCDF::NcFile f( restartFile , netCDF::NcFile::read );
+  std::string type;
+  if( auto a = f.getAtt( "type" ) ; ! a.isNull() )
+   a.getValues( type );
+  if( type != checkpoint_type )
+   throw( std::invalid_argument( "not a frontier of BranchAndXSolver" ) );
+  int min , n;
+  f.getAtt( "minimizing" ).getValues( & min );
+  if( ( min != 0 ) != minimizing )
+   throw( std::invalid_argument( "the sense of the Objective is not the "
+                                 "one it was written with" ) );
+  f.getAtt( "incumbent" ).getValues( & incumbent );
+  f.getAtt( "closed_bound" ).getValues( & closed );
+  f.getAtt( "unresolved_status" ).getValues( & status );
+  f.getAtt( "NumNodes" ).getValues( & n );
+  if( n <= 0 )
+   throw( std::invalid_argument( "no open node" ) );
+  if( auto d = f.getDim( "NumUnresolved" ) ; ! d.isNull() ) {
+   unresolved.resize( d.getSize() );
+   f.getVar( "Unresolved" ).getVar( unresolved.data() );
+   }
+  if( auto g = f.getGroup( "Solution" ) ; ! g.isNull() ) {
+   sol.reset( Solution::new_Solution( g ) );
+   if( ! sol )
+    throw( std::invalid_argument( "the Solution cannot be read" ) );
+   }
+
+  root->set_evaluated( true );
+  int name = 0;
+  for( int k = 0 ; k < n ; ++k ) {
+   auto g = f.getGroup( "Node_" + std::to_string( k ) );
+   if( g.isNull() )
+    throw( std::invalid_argument( "no Node_" + std::to_string( k ) ) );
+   double bound;
+   int depth;
+   g.getAtt( "bound" ).getValues( & bound );
+   g.getAtt( "depth" ).getValues( & depth );
+   // a path of its own from the root, its nodes evaluated but the last
+   auto at = root.get();
+   for( int j = 0 ; j < depth ; ++j ) {
+    auto cg = g.getGroup( "Change_" + std::to_string( j ) );
+    std::string ctype;
+    if( ! cg.isNull() )
+     if( auto a = cg.getAtt( "type" ) ; ! a.isNull() )
+      a.getValues( ctype );
+    std::unique_ptr< Change > ch;
+    try {
+     ch.reset( Change::new_Change( ctype ) );
+     ch->deserialize( cg );
+     }
+    catch( const std::exception & e ) {
+     throw( std::logic_error( _prfx + "the Change " + ctype + " of Node_" +
+                              std::to_string( k ) + " cannot be read (" +
+                              e.what() + ")" ) );
+     }
+    auto node = new ExploringNode( ch.release() , at , j + 1 , ++name );
+    at->get_children().push_back( node );
+    node->set_bound( bound );
+    node->set_evaluated( true );
+    at = node;
+    }
+   at->set_bound( bound );
+   at->set_evaluated( false );
+   open.push_back( at );
+   }
+  }
+ catch( const std::logic_error & e ) {
+  if( dynamic_cast< const std::invalid_argument * >( & e ) )
+   throw( std::invalid_argument( _prfx + "cannot read " + restartFile +
+                                 " (" + e.what() + ")" ) );
+  throw;
+  }
+ catch( const std::exception & e ) {
+  throw( std::invalid_argument( _prfx + "cannot read " + restartFile +
+                                " (" + e.what() + ")" ) );
+  }
+
+ // all read: what the BranchAndXSolver had goes
+ discardRetainedTree();
+ f_treeRoot = root.release();
+ f_resumeOpen = std::move( open );
+ f_resumeOnly = true;
+ bestBound = incumbent;
+ delete bestSolution;
+ bestSolution = sol.release();
+ f_incumbentCell->store( std::isfinite( incumbent ) ? incumbent
+                                                     : start_incumbent() );
+ f_fenced_bound.store( closed , std::memory_order_relaxed );
+ v_unresolved = std::move( unresolved );
+ f_unresolved_status = status;
+
+ }  // end( BranchAndXSolver::readRestart )
 
 /*--------------------------------------------------------------------------*/
 

@@ -100,6 +100,12 @@ The cases are:
   resumed solve finds the optimum, the nodes of the two add up to about
   those of a solve from scratch (exactly, serial to serial), and a change in
   between discards the frontier;
+- the frontier of a stopped solve written to a file (`strCheckpointFile`)
+  and read back by a new `BranchAndXSolver` on another `Block` with the same
+  data (`strRestartFile`), with another exploration or another number of
+  workers, in both senses: the optimum is found, a file of the other sense is
+  refused, and a `Change` that cannot be serialized (a `GroupChange`) makes
+  `compute()` throw `std::logic_error`, the frontier staying in memory;
 - the parameters: names, defaults, a `ComputeConfig` setting them by name, the
   factory reset, invalid values, a `BlockSolverConfig` replaced on an attached
   `Solver`;
@@ -175,6 +181,7 @@ The additional configurations, read from this directory, are:
 | Configuration | Regression |
 | --- | --- |
 | [InnerBSCfg-bad-certificate.txt](InnerBSCfg-bad-certificate.txt) | Invalid certificates must not publish an incumbent. |
+| [InnerBSCfg-group.txt](InnerBSCfg-group.txt) | A relaxation whose branching Changes are `GroupChange`, which cannot be read back: the frontier cannot be written to a file. |
 | [InnerBSCfg-log-failure.txt](InnerBSCfg-log-failure.txt) | Root and child failures must be logged without leaking the failed child. |
 | [InnerBSCfg-mixed-partial.txt](InnerBSCfg-mixed-partial.txt) | Usable and bound-only results are combined in either solver order, serially and in parallel. |
 | [InnerBSCfg-near-bound.txt](InnerBSCfg-near-bound.txt) | Closing within tolerance must retain the computed bound. |

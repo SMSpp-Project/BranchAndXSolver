@@ -65,8 +65,11 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <climits>
 #include <cmath>
+#include <cstdio>
+#include <filesystem>
 #include <functional>
 #include <iomanip>
 #include <iostream>
@@ -79,7 +82,6 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
-#include <chrono>
 #include <tuple>
 #include <vector>
 
@@ -463,6 +465,32 @@ class BoxSlow : public BoxRelaxation
  };
 
 SMSpp_insert_in_factory_cpp_0( BoxSlow );
+
+/// the BoxRelaxation whose branching Changes are GroupChange, which cannot
+/// be read back [see GroupChange::deserialize()]
+class BoxGroupBranch : public BoxRelaxation
+{
+ public:
+ Change * apply( Change * chg , bool doUndo = false ) override {
+  if( dynamic_cast< GroupChange * >( chg ) )
+   return( chg->apply( f_Block , doUndo , eNoMod , eNoMod ) );
+  return( BoxRelaxation::apply( chg , doUndo ) );
+  }
+ std::vector< Change * > branch( void ) override {
+  auto branches = BoxRelaxation::branch();
+  for( auto & c : branches ) {
+   auto g = new GroupChange();
+   g->add( c );
+   c = g;
+   }
+  return( branches );
+  }
+
+ private:
+ SMSpp_insert_in_factory_h;
+ };
+
+SMSpp_insert_in_factory_cpp_0( BoxGroupBranch );
 
 /*--------------------------------------------------------------------------*/
 /*---------------------------- CLASS BoxRounding ---------------------------*/
@@ -2363,6 +2391,136 @@ void test_resume( void )
  }
 
 /*--------------------------------------------------------------------------*/
+/// the frontier of a stopped solve written to a file [see
+/// strCheckpointFile], out of which a new BranchAndXSolver on another Block
+/// with the same data goes on [see strRestartFile] by another exploration
+/// or with another number of workers, finding the optimum, in both senses;
+/// a file written for the other sense is refused, and a Change that cannot
+/// be serialized makes compute() throw std::logic_error, the frontier
+/// staying in memory for the next compute()
+
+void test_checkpoint( void )
+{
+ std::cout << "a frontier written to a file and read back" << std::endl;
+ const std::string file = ( std::filesystem::temp_directory_path() /
+                            ( "BranchAndXSolver-frontier-" + std::to_string(
+                              std::chrono::steady_clock::now()
+                              .time_since_epoch().count() ) + ".nc" ) )
+                          .string();
+ const auto nodes = []( Solver * bnx ) {
+  return( static_cast< BranchAndXSolver * >( bnx )->get_evaluated_nodes() );
+  };
+ struct Run {
+  int method , K;
+  };
+ const auto set = [ & ]( Solver * bnx , const Run & r ) {
+  set_int( bnx , "intSolveMethod" , r.method );
+  set_int( bnx , "intMaxThread" , r.K );
+  };
+ const auto name = []( const Run & r ) {
+  return( std::string( r.method == BranchAndXSolver::DFS ? "DFS" :
+                       "BestFS" ) +
+          ( r.K > 1 ? " K=" + std::to_string( r.K ) : "" ) );
+  };
+ const Run par4{ BranchAndXSolver::DFS , 4 };
+ const Run par2{ BranchAndXSolver::DFS , 2 };
+ const Run best{ BranchAndXSolver::BestFS , 0 };
+
+ const auto chain = [ & ]( const Run & first , const Run & then , bool max ,
+                           int states ) {
+  const std::string tag = "checkpoint, " + name( first ) + " -> " +
+                          name( then ) + ( max ? ", max" : ", min" ) +
+                          ( states ? ", States" : "" );
+  const unsigned seed = max ? 11 : 7;
+  long scratch;
+  {
+   auto inst = make_copyable( seed , max , 10 );
+   auto bnx = new_bnx();
+   set( bnx , first );
+   inst.block->register_Solver( bnx );
+   solve_and_check( bnx , inst , tag + ", from scratch" );
+   scratch = nodes( bnx );
+   destroy( inst );
+   }
+  long stopped;
+  {
+   auto inst = make_copyable( seed , max , 10 );
+   auto bnx = new_bnx();
+   set( bnx , first );
+   set_int( bnx , "intNodeState" , states );
+   set_int( bnx , "intMaxNodes" , std::max( 2L , scratch / 3 ) );
+   set_str( bnx , "strCheckpointFile" , file );
+   inst.block->register_Solver( bnx );
+   solve_and_check_stop( bnx , inst , Solver::kStopIter ,
+                         tag + ", stopped" );
+   stopped = nodes( bnx );
+   destroy( inst );
+   }
+  auto inst = make_copyable( seed , max , 10 );
+  auto bnx = new_bnx();
+  set( bnx , then );
+  set_int( bnx , "intNodeState" , states );
+  set_str( bnx , "strRestartFile" , file );
+  inst.block->register_Solver( bnx );
+  solve_and_check( bnx , inst , tag + ", restarted" );
+  const long total = stopped + nodes( bnx );
+  std::cout << "  nodes " << stopped << " stopped + " << nodes( bnx )
+            << " restarted, " << scratch << " from scratch" << std::endl;
+  check( total <= 2 * scratch + 8 , tag + ": " + std::to_string( total ) +
+         " nodes, " + std::to_string( scratch ) + " from scratch" );
+  destroy( inst );
+  };
+
+ chain( par4 , par2 , false , 0 );
+ chain( par4 , best , false , 1 );
+ chain( best , par4 , false , 0 );
+ chain( best , best , true , 0 );
+
+ // the file of the maximization, the last one, read for a minimization:
+ // refused, and the next compute() solves from scratch
+ {
+  auto inst = make_copyable( 7 , false , 10 );
+  auto bnx = new_bnx();
+  set_str( bnx , "strRestartFile" , file );
+  inst.block->register_Solver( bnx );
+  bool refused = false;
+  try {
+   bnx->compute();
+   }
+  catch( const std::invalid_argument & e ) {
+   refused = std::string( e.what() ).rfind( "BranchAndXSolver::" , 0 ) == 0;
+   }
+  check( refused , "checkpoint, the other sense: not refused" );
+  solve_and_check( bnx , inst , "checkpoint, the other sense, from scratch" );
+  destroy( inst );
+  }
+
+ // a Change that cannot be serialized
+ {
+  auto inst = make( 7 , false );
+  auto bnx = new_bnx( "InnerBSCfg-group.txt" );
+  set_int( bnx , "intMaxNodes" , 3 );
+  set_str( bnx , "strCheckpointFile" , file );
+  inst.block->register_Solver( bnx );
+  bool thrown = false;
+  try {
+   bnx->compute();
+   }
+  catch( const std::logic_error & e ) {
+   thrown = std::string( e.what() ).rfind( "BranchAndXSolver::" , 0 ) == 0;
+   std::cout << "  " << e.what() << std::endl;
+   }
+  check( thrown , "checkpoint, a GroupChange: no std::logic_error" );
+  set_int( bnx , "intMaxNodes" , 0 );
+  set_str( bnx , "strCheckpointFile" , "" );
+  solve_and_check( bnx , inst , "checkpoint, a GroupChange, resumed" );
+  destroy( inst );
+  }
+
+ std::remove( file.c_str() );
+ }
+
+/*--------------------------------------------------------------------------*/
 /// a parallel exploration of a Block that gives no copy of itself
 
 void test_parallel_no_copy( void )
@@ -3046,6 +3204,7 @@ int main( void )
   test_limits ,
   test_node_state ,
   test_resume ,
+  test_checkpoint ,
   test_parameters ,
   test_detach_reattach ,
   test_objective_change ,

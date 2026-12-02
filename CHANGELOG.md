@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- the parameters `strCheckpointFile` and `strRestartFile` of
+  `BranchAndXSolver`: a solve stopped by a budget writes its frontier to the
+  first, a netCDF file with each open node as the `Change` of its path from
+  the root (`Change::serialize()`) and its bound, the incumbent with its
+  `Solution` and the bound of the closed region, and the next `compute()`
+  rebuilds the frontier out of the second and goes on from it, by the
+  exploration and with the workers set then; a `Change` that cannot be
+  serialized makes `compute()` throw `std::logic_error`
+
 - a solve of the explorations of `BranchAndXSolver` stopped by a budget
   (`intMaxNodes`, `dblMaxTime`) keeps its frontier (the open nodes and, for
   the parallel depth-first exploration, the pool, what each worker has left
