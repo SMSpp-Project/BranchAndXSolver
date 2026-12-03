@@ -9,6 +9,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- the parameters `strCheckpointFile` and `strRestartFile` of
+  `BranchAndXSolver`: a solve stopped by a budget writes its frontier to the
+  first, a netCDF file with each open node as the `Change` of its path from
+  the root (`Change::serialize()`) and its bound, the incumbent with its
+  `Solution` and the bound of the closed region, and the next `compute()`
+  rebuilds the frontier out of the second and goes on from it, by the
+  exploration and with the workers set then; a `Change` that cannot be
+  serialized makes `compute()` throw `std::logic_error`
+
+- a solve of the explorations of `BranchAndXSolver` stopped by a budget
+  (`intMaxNodes`, `dblMaxTime`) keeps its frontier (the open nodes and, for
+  the parallel depth-first exploration, the pool, what each worker has left
+  of its subtree and the nodes whose evaluation the time budget has
+  interrupted, all hanging off the tree), the incumbent, the bound of the
+  closed region and the nodes set aside unresolved, and the next `compute()`
+  with no `Modification` in between goes on from there, by the exploration
+  and with the workers set then; the bound of a stopped parallel solve is
+  that of its frontier rather than that of the root
+
+- the parameter `intNodeState` of `BranchAndXSolver`: when not 0, the
+  `State` of each inner `RelaxationSolver` after the evaluation of a node
+  kept to be branched is saved in the node and given back by `put_State()`
+  before a child of the node is evaluated, at the node itself, whenever the
+  `RelaxationSolver` have evaluated another node since; a `State` is
+  released once no child needs it, and a node of the pool of the parallel
+  depth-first exploration carries it to the worker that claims it
+
 - the new event `eEveryNode` of `BranchAndXSolver` is called by the serial
   exploration at each node evaluated, branched, or closed when extracted, and
   `get_node_step()` gives its id, father, depth, relaxation bound, the
@@ -85,6 +112,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `kLowPrecision`)
 
 ### Fixed
+
+- the tree retained by the serial explorations no longer grows with each
+  re-solve: after a solve a subtree whose leaves are all infeasible is
+  collapsed into its root, a re-solve whose changes keep the bounds of the
+  nodes valid (a region that may only shrink, an Objective that may only
+  get worse) evaluates a node of the frontier only when it is extracted and
+  can still improve the incumbent, and a frontier to be re-evaluated whole
+  with more nodes than the last solve from scratch is discarded for a new
+  one; with a Block whose data are all replaced at each re-solve the
+  retained tree evaluated hundreds of times the nodes of a solve from
+  scratch
+
+- a re-solve out of the tree retained by the serial explorations makes
+  again the undo Changes of its nodes, where it applied those made under
+  the data of the previous solve, which brought back what a Modification
+  had changed since (say, a bound of a Variable that a branching also
+  changes), so that the Block kept the old data
+
+- an inner Solver that throws during the exploration leaves none of the
+  Changes of the nodes on the Block: the inner Solver are taken back to the
+  root and the tree is deleted before the exception goes on, in the serial
+  explorations (the re-seeding of a retained frontier included) and in the
+  ramp-up of the parallel depth-first one, where the Block was left at the
+  node and a Solver computed on it afterwards saw a restricted problem,
+  e.g., a lower bound above the optimum; in the workers of the parallel
+  depth-first exploration and in the parallel evaluation of the Solver of a
+  node, the exception of one stops the others and is thrown by `compute()`
+  once they are all back, where it ended the program; in the branch-and-bound
+  of PBeFS, the node being evaluated gives back the undo Change that it
+  borrows from the worker, where it deleted it and the worker, going back
+  to the root, applied and deleted it again
 
 - a leaf of the exploration, of which the brancher gives no Change, bounds
   the region it closes: its bound joins those of the fenced nodes, in the
