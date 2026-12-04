@@ -19,6 +19,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   to the deeper node, as in the own best-first search; the scheme
   `affinity` of PBeFS can be named by `strPBeFSScheme`
 
+- the parameters `strCheckpointFile` and `strRestartFile` of
+  `BranchAndXSolver`: a solve stopped by a budget writes its frontier to the
+  first, a netCDF file with each open node as the `Change` of its path from
+  the root (`Change::serialize()`) and its bound, the incumbent with its
+  `Solution` and the bound of the closed region, and the next `compute()`
+  rebuilds the frontier out of the second and goes on from it, by the
+  exploration and with the workers set then; a `Change` that cannot be
+  serialized makes `compute()` throw `std::logic_error`
+
+- a solve of the explorations of `BranchAndXSolver` stopped by a budget
+  (`intMaxNodes`, `dblMaxTime`) keeps its frontier (the open nodes and, for
+  the parallel depth-first exploration, the pool, what each worker has left
+  of its subtree and the nodes whose evaluation the time budget has
+  interrupted, all hanging off the tree), the incumbent, the bound of the
+  closed region and the nodes set aside unresolved, and the next `compute()`
+  with no `Modification` in between goes on from there, by the exploration
+  and with the workers set then; the bound of a stopped parallel solve is
+  that of its frontier rather than that of the root
+
+- the parameter `intNodeState` of `BranchAndXSolver`: when not 0, the
+  `State` of each inner `RelaxationSolver` after the evaluation of a node
+  kept to be branched is saved in the node and given back by `put_State()`
+  before a child of the node is evaluated, at the node itself, whenever the
+  `RelaxationSolver` have evaluated another node since; a `State` is
+  released once no child needs it, and a node of the pool of the parallel
+  depth-first exploration carries it to the worker that claims it
+
 - the new event `eEveryNode` of `BranchAndXSolver` is called by the serial
   exploration at each node evaluated, branched, or closed when extracted, and
   `get_node_step()` gives its id, father, depth, relaxation bound, the
@@ -50,6 +77,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `vstrWorkerBlockSolverConfigurationFile`, the BlockSolverConfig of each
   worker of the parallel explorations but the first, so that the racers
   (and the workers) may have differently configured inner Solver
+
+- `intReoptimize` 2: a re-solve bounds each node of the frontier of the
+  retained tree again by shifting its bound to the new data
+  (`RelaxationSolver::shifted_bound()`, with the certificates the nodes
+  keep), fences at once the nodes whose new bound cannot improve the
+  incumbent or that are proven empty, and evaluates the others at once or,
+  with the lazy protocol, when they are extracted; the nodes no
+  RelaxationSolver can bound are evaluated as with 1;
+  `get_frontier_counts()` and the summary line of the log tell how many
+  nodes of the frontier were evaluated, shifted and fenced unevaluated
 
 ### Changed
 
@@ -97,6 +134,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   open node of a smaller bound first (2991 nodes rather than 1763 on a
   generalized assignment); the scheme `sequential` with one worker now
   evaluates the nodes of the own best-first search
+
+- the tree retained by the serial explorations no longer grows with each
+  re-solve: after a solve a subtree whose leaves are all infeasible is
+  collapsed into its root, a re-solve whose changes keep the bounds of the
+  nodes valid (a region that may only shrink, an Objective that may only
+  get worse) evaluates a node of the frontier only when it is extracted and
+  can still improve the incumbent, and a frontier to be re-evaluated whole
+  with more nodes than the last solve from scratch is discarded for a new
+  one; with a Block whose data are all replaced at each re-solve the
+  retained tree evaluated hundreds of times the nodes of a solve from
+  scratch
+
+- a re-solve out of the tree retained by the serial explorations makes
+  again the undo Changes of its nodes, where it applied those made under
+  the data of the previous solve, which brought back what a Modification
+  had changed since (say, a bound of a Variable that a branching also
+  changes), so that the Block kept the old data
 
 - an inner Solver that throws during the exploration leaves none of the
   Changes of the nodes on the Block: the inner Solver are taken back to the
