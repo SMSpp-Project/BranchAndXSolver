@@ -126,8 +126,9 @@ The cases are:
 - sequences of `Modification` of the bounds (tightened, relaxed, or either
   way) and of the `Objective` (no better, or either way), alone and mixed,
   re-solved out of the tree kept by the own serial exploration and by the
-  branch-and-bound of PBeFS (`test_incremental`), each value compared with
-  that of a solve from scratch, and the nodes of either printed.
+  branch-and-bound of PBeFS (`intPBeFSIncremental`, `test_incremental`),
+  each value compared with that of a solve from scratch, and the nodes of
+  either printed; with `intPBeFSIncremental` at 0, PBeFS keeps no tree.
 
 ### Partial results and branching
 

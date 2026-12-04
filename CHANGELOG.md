@@ -81,26 +81,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   worker of the parallel explorations but the first, so that the racers
   (and the workers) may have differently configured inner Solver
 
-- with `intReoptimize` the branch-and-bound of PBeFS keeps its tree across
-  the calls of `compute()`, by the `IncrementalBranchAndBound` of PBeFS,
-  where it searched from the root at each of them: a re-solve tells it, for
-  each `Modification` that the tree survives, whether the region may only
-  shrink, only grow or both, and whether the objective may only get worse,
-  and PBeFS searches again only the leaves that these changes reopen; the
-  incumbent stays, with its value computed again after a change of the
-  `Objective`, when its solution satisfies the changed `RowConstraint`
-  (bounds included) and the `Variable` made integer, and when the
-  `Objective` of every `Block` is linear or quadratic separable; each node
-  keeps the bounds of the `ColVariable` of the `OneVarConstraint` as they
-  were when it was evaluated, as a difference from those of its parent, so
-  that a restriction of the bounds of a `ColVariable` concerns only the
-  nodes whose bounds of it are not within the new ones, and a change of the
+- `intPBeFSIncremental` [0]: when not 0, the branch-and-bound of PBeFS
+  keeps its tree across the calls of `compute()`, by the
+  `IncrementalBranchAndBound` of PBeFS, where it searches from the root at
+  each of them otherwise: a re-solve tells it, for each `Modification` that
+  the tree survives, whether the region may only shrink, only grow or both,
+  and whether the objective may only get worse, and PBeFS searches again
+  only the leaves that these changes reopen; the incumbent stays, with its
+  value computed again after a change of the `Objective`, when its solution
+  satisfies the changed `RowConstraint` (bounds included) and the
+  `Variable` made integer, and when the `Objective` of every `Block` is
+  linear or quadratic separable; each node keeps the bounds of the
+  `ColVariable` of the `OneVarConstraint` as they were when it was
+  evaluated, as a difference from those of its parent, so that a
+  restriction of the bounds of a `ColVariable` concerns only the nodes
+  whose bounds of it are not within the new ones, and a change of the
   coefficients of a `LinearFunction` in the `Objective` moves the bound of
   a node by its least value over the bounds of the node (by the constant,
   for a change of the constant); `get_kept_tree_repair()` tells how many
   leaves the last re-solve kept, searched again and found not concerned;
-  with a cutoff, or with `intReoptimize` at 0 (the default), it still
-  searches from the root
+  with a cutoff it still searches from the root; it is off by default
+  since, on sequences of `Modification` of a knapsack, the re-solves
+  evaluate 1.2 to 6.6 times the nodes of a solve from scratch
 
 - `intReoptimize` 2: a re-solve bounds each node of the frontier of the
   retained tree again by shifting its bound to the new data

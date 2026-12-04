@@ -338,7 +338,7 @@ class BranchAndXSolver : public Solver {
    * scratch after any change; the frontier of a solve stopped by a budget
    * is another matter (see "Stopping and resuming" in the class
    * description). The branch-and-bound of PBeFS [see intTreeExplorer]
-   * keeps the leaves of its tree instead [see PBeFSSolve()].
+   * keeps a tree of its own only with intPBeFSIncremental.
    *
    * With 1 every node of the frontier is evaluated again under the new
    * data, unless the bounds of the nodes stay valid under it, when they
@@ -385,6 +385,7 @@ class BranchAndXSolver : public Solver {
   intPBeFSLocalityScan ,            ///< the nodes it looks at
   intPBeFSLocalityLockedScan ,      ///< ... in a queue under a lock
   intPBeFSTiesByDepth ,             ///< the ties of PBeFS by the depth
+  intPBeFSIncremental ,             ///< PBeFS keeps its tree
   intLastBXSPar                     ///< first allowed new int parameter
   };
 
@@ -588,7 +589,7 @@ class BranchAndXSolver : public Solver {
   *   of PBeFS [see PBeFSSolve()] by the scheme that strPBeFSScheme names,
   *   on max( intMaxThread , 1 ) workers; the strategy, the bounding
   *   protocol, the tolerances and the budgets are the same, and the tree
-  *   is retained only with intReoptimize [see PBeFSSolve()].
+  *   is kept across compute() calls only with intPBeFSIncremental.
   *
   * - intPBeFSSpawnDepth [0]: the spawn depth of the schemes of PBeFS that
   *   make tasks of the nodes above a depth (depthbounded) or at a depth
@@ -665,6 +666,15 @@ class BranchAndXSolver : public Solver {
   *   best-first search of this class; with 0 they go to the last pushed
   *   alone. Breadth-first takes the first pushed whatever this value.
   *
+  * - intPBeFSIncremental [0]: if not 0, the branch-and-bound of PBeFS
+  *   keeps its tree across the calls of compute(), by the
+  *   IncrementalBranchAndBound of PBeFS, and a re-solve searches again
+  *   only the leaves that the Modification since the last solve reopen
+  *   [see PBeFSSolve() and get_kept_tree_repair()]; with a cutoff [see
+  *   dblUpCutOff] every solve is from the root all the same. It is off by
+  *   default since, on sequences of small Modification of a knapsack, the
+  *   re-solves evaluate more nodes than solves from scratch.
+  *
   * The inherited intMaxThread [0] sets the number of workers of the
   * parallel tree exploration [see ParallelDFSSolve(); <= 1 = serial; the
   * base Solver classes do not store it, so it is stored here]. The inherited
@@ -735,6 +745,11 @@ class BranchAndXSolver : public Solver {
     break;
    case( intPBeFSTiesByDepth ):
     pbefsTiesByDepth = ( value != 0 );
+    break;
+   case( intPBeFSIncremental ):
+    pbefsIncremental = ( value != 0 );
+    if( ! pbefsIncremental )
+     f_pbefsTree.reset();
     break;
    default:
     Solver::set_par( par , value );
@@ -1196,6 +1211,7 @@ class BranchAndXSolver : public Solver {
    case( intPBeFSLocalityScan ):         return( 16 );
    case( intPBeFSLocalityLockedScan ):   return( 1 );
    case( intPBeFSTiesByDepth ):          return( 1 );
+   case( intPBeFSIncremental ):          return( 0 );
    }
   return( Solver::get_dflt_int_par( par ) );
   }
@@ -1259,6 +1275,7 @@ class BranchAndXSolver : public Solver {
    case( intPBeFSLocalityScan ):         return( pbefsLocalityScan );
    case( intPBeFSLocalityLockedScan ):   return( pbefsLocalityLockedScan );
    case( intPBeFSTiesByDepth ):          return( pbefsTiesByDepth ? 1 : 0 );
+   case( intPBeFSIncremental ):          return( pbefsIncremental ? 1 : 0 );
    }
   return( Solver::get_int_par( par ) );
   }
@@ -1336,6 +1353,8 @@ class BranchAndXSolver : public Solver {
    return( intPBeFSLocalityLockedScan );
   if( name == "intPBeFSTiesByDepth" )
    return( intPBeFSTiesByDepth );
+  if( name == "intPBeFSIncremental" )
+   return( intPBeFSIncremental );
   return( Solver::int_par_str2idx( name ) );
   }
 
@@ -1390,7 +1409,8 @@ class BranchAndXSolver : public Solver {
                                       "intPBeFSLocality" ,
                                       "intPBeFSLocalityScan" ,
                                       "intPBeFSLocalityLockedScan" ,
-                                      "intPBeFSTiesByDepth" };
+                                      "intPBeFSTiesByDepth" ,
+                                      "intPBeFSIncremental" };
   if( ( idx >= intSolveMethod ) && ( idx < intLastBXSPar ) )
    return( pars[ idx - intSolveMethod ] );
   return( Solver::int_par_idx2str( idx ) );
@@ -1762,7 +1782,7 @@ class BranchAndXSolver : public Solver {
   * improve on that solution, and the solution is lost only if the
   * incumbent is within the tolerances of it when the child is extracted.
   *
-  * With intReoptimize, the tree is kept across compute() calls by the
+  * With intPBeFSIncremental, the tree is kept across compute() calls by the
   * incremental branch-and-bound of PBeFS, with every child given to the
   * search (the eager protocol included) and the nodes fenced by the bound
   * or by a cutoff given to the search with their bound rather than as
@@ -2064,8 +2084,8 @@ class BranchAndXSolver : public Solver {
  KeptTreeRepair f_keptRepair;
 
  /// the tree kept by the branch-and-bound of PBeFS for reoptimization
- /// [see intReoptimize and PBeFSSolve()], whose type only the source knows,
- /// nullptr if none
+ /// [see intPBeFSIncremental and PBeFSSolve()], whose type only the source
+ /// knows, nullptr if none
  std::shared_ptr< void > f_pbefsTree;
 
  /// the outstanding Modification that the tree survives [see keeps_tree()],
@@ -2129,6 +2149,8 @@ class BranchAndXSolver : public Solver {
  int pbefsLocalityLockedScan = 1;  ///< see intPBeFSLocalityLockedScan
 
  bool pbefsTiesByDepth = true;  ///< see intPBeFSTiesByDepth
+
+ bool pbefsIncremental = false;  ///< see intPBeFSIncremental
 
  double pbefsLocalityGap = 0.25;  ///< see dblPBeFSLocalityGap
 

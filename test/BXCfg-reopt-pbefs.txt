@@ -1,8 +1,9 @@
 # - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 # - - - - - - - - - - - - -  BXCfg-reopt-pbefs.txt  - - - - - - - - - - - - -
 #
-# The ComputeConfig of BXCfg-reopt.txt whose tree is explored and kept by the
-# branch-and-bound of PBeFS, by its default scheme (stealing), on one worker.
+# The ComputeConfig of BXCfg-reopt.txt whose tree is explored by the
+# branch-and-bound of PBeFS, by its default scheme (stealing), on one worker,
+# and kept by it across the calls of compute() [see intPBeFSIncremental].
 #
 # - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 # - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
@@ -11,10 +12,11 @@
 
 1  # f_diff == 1 ==> only the entries below are changed
 
-1  # number of integer parameters
+2  # number of integer parameters
 
 # now all the integer parameters
-intTreeExplorer 1  # PBeFS [see TreeExplorer]
+intTreeExplorer     1  # PBeFS [see TreeExplorer]
+intPBeFSIncremental 1  # PBeFS keeps its tree
 
 0  # number of double parameters
 

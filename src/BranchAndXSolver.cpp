@@ -1287,7 +1287,7 @@ struct BXContext {
  std::vector< Relaxations * > relaxation;  ///< of each worker
  std::vector< Heuristics * > heuristic;    ///< of each worker
  std::atomic< int > error{ Solver::kOK };  ///< the first error, if any
- /// the tree is kept [see intReoptimize]: every child is given to the
+ /// the tree is kept [see intPBeFSIncremental]: every child is given to the
  /// search, and a node fenced by the bound or by a cutoff is given with
  /// its bound rather than as infeasible
  bool keep = false;
@@ -2069,7 +2069,8 @@ int BranchAndXSolver::compute( bool changedvars )
  // depth-first one, whose worker forest is not kept [see ParallelDFSSolve()]
  const bool parallelDFS = ( solveType == DFS ) &&
                           ( get_int_par( intMaxThread ) > 1 );
- // the branch-and-bound of PBeFS, which keeps its own [see PBeFSSolve()]
+ // the branch-and-bound of PBeFS, which keeps a tree of its own only with
+ // intPBeFSIncremental [see PBeFSSolve()]
  const bool astar = ( treeExplorer != OwnExplorer );
 
  // a solve of the explorations of this class stopped by a budget, with
@@ -2093,8 +2094,8 @@ int BranchAndXSolver::compute( bool changedvars )
  // unsafe when the tree is retained across re-solves with different
  // incumbents: forbid it in that case, allow it otherwise [see
  // GlobalInformation::local_fixing_allowed()]
- f_lfaCell->store( ! ( ( reoptimize > 0 ) &&
-                       ( astar || ( ! parallelDFS ) ) ) );
+ f_lfaCell->store( ! ( astar ? pbefsIncremental
+                             : ( ( reoptimize > 0 ) && ( ! parallelDFS ) ) ) );
 
  // nothing changed since the last solve, which has ended: its answer
  // stands; one stopped by a budget goes on instead [see Solver::kStopTime]
@@ -3900,10 +3901,10 @@ int BranchAndXSolver::PBeFSSolve( std::mutex & globalMutex , int K )
  if( start_incumbent() != no_incumbent() )
   o.incumbent = c.sign() * start_incumbent();
 
- // the tree is kept with intReoptimize and no cutoff [see compute()]
+ // the tree is kept with intPBeFSIncremental and no cutoff
  const std::vector< sp_Mod > told = std::move( v_changes );
  v_changes.clear();
- c.keep = ( reoptimize > 0 ) && ( ! o.incumbent );
+ c.keep = pbefsIncremental && ( ! o.incumbent );
  f_keptRepair = KeptTreeRepair{};
  if( ! c.keep )
   f_pbefsTree.reset();
@@ -4011,7 +4012,7 @@ int BranchAndXSolver::PBeFSSolve( std::mutex & globalMutex , int K )
  if( s.node && ( *s.node )->solution ) {
   // the value of the search, which the incumbent kept by a re-solve may
   // have been given again [see revalue()]
-  bestBound = c.sign() * s.value;
+  bestBound = c.keep ? c.sign() * s.value : ( *s.node )->found;
   f_incumbentCell->store( bestBound );
   delete bestSolution;
   bestSolution = ( *s.node )->solution.release();

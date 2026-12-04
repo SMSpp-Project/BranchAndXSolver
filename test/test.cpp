@@ -2763,6 +2763,8 @@ void test_parameters( void )
         ( get_int( bnx , "intPBeFSTiesByDepth" ) == 1 ) &&
         ( get_dbl( bnx , "dblPBeFSLocalityGap" ) == 0.25 ) ,
         "defaults of the locality of PBeFS" );
+ check( get_int( bnx , "intPBeFSIncremental" ) == 0 ,
+        "default intPBeFSIncremental" );
 
  // a ComputeConfig sets them by name, the double ones included
  ComputeConfig cc;
@@ -3097,9 +3099,10 @@ void reweigh( Instance & inst , std::size_t i , double db , double fq )
 /*--------------------------------------------------------------------------*/
 /// sequences of Modification of the bounds and of the Objective between
 /// the compute(), by the own serial exploration and by the branch-and-bound
-/// of PBeFS, both keeping their tree [see intReoptimize]: after each step
-/// the value of the re-solve is that of a solve from scratch of the same
-/// problem, and the nodes evaluated by either are printed
+/// of PBeFS, both keeping their tree [see intReoptimize and
+/// intPBeFSIncremental]: after each step the value of the re-solve is that
+/// of a solve from scratch of the same problem, and the nodes evaluated by
+/// either are printed; with intPBeFSIncremental at 0, PBeFS keeps nothing
 
 void test_incremental( void )
 {
@@ -3211,6 +3214,24 @@ void test_incremental( void )
    destroy( kept );
    destroy( scratch );
    }
+
+ // intPBeFSIncremental at 0: the re-solve is from the root
+ auto off = make( 7 , false );
+ auto bo = bnx_of( "BXCfg-reopt-pbefs.txt" );
+ set_int( bo , "intPBeFSIncremental" , 0 );
+ off.block->register_Solver( bo );
+ bo->compute();
+ tighten( off );
+ int no = BoxBase::n_compute;
+ const int so = bo->compute();
+ no = BoxBase::n_compute - no;
+ const auto & rep = static_cast< BranchAndXSolver * >( bo )
+                                                ->get_kept_tree_repair();
+ std::cout << "  intPBeFSIncremental 0: nodes " << no << " leaves "
+           << rep.leaves << std::endl;
+ check( ( so == Solver::kOK ) && ( rep.leaves == 0 ) && ( rep.seeds == 0 ) ,
+        "intPBeFSIncremental 0 has kept the tree of PBeFS" );
+ destroy( off );
  }
 
 /*--------------------------------------------------------------------------*/
