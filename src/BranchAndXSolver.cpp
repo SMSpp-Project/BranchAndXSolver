@@ -1152,18 +1152,17 @@ struct BXContext {
                                              Solver * > >;
  using Heuristics = std::vector< std::pair< ChangeSolver * , Solver * > >;
 
- BXContext( double rt , double at , bool min , bool e , bool l ,
+ BXContext( double rt , double at , bool min , bool e ,
             std::mutex & gm , Deadline d , std::atomic< double > & inc ,
             std::atomic< long > & ev )
   : relTol( rt ) , absTol( at ) , minimizing( min ) , eager( e ) ,
-    lifo( l ) , globalMutex( gm ) , deadline( d ) , incumbent( inc ) ,
+    globalMutex( gm ) , deadline( d ) , incumbent( inc ) ,
     evaluated( ev ) {}
 
  double relTol;                          ///< the relative tolerance
  double absTol;                          ///< the absolute tolerance
  bool minimizing;                        ///< the sense of the Block
  bool eager;                             ///< the eager bounding protocol
- bool lifo;                              ///< the first branch last
  std::mutex & globalMutex;               ///< of the BranchAndXSolver
  Deadline deadline;                      ///< the end of the time budget
  /// the incumbent of the GlobalInformation, which the inner Solver read
@@ -1240,11 +1239,12 @@ class BXWorker {
   return( e );
   }
 
- /// the children of the evaluated node n, evaluated now with the eager
- /// protocol (and then given only if they survive, with the value of the
+ /// the children of the evaluated node n in the order of the branches,
+ /// which PBeFS pushes in reverse so that the first is extracted first
+ /// among siblings of equal key; with the eager protocol they are
+ /// evaluated now and given only if they survive, with the value of the
  /// feasible solution their evaluation has found, if any, which PBeFS
- /// offers to its incumbent at once), the first branch given last when
- /// the open set is a stack
+ /// offers to its incumbent at once
  template< class F >
  void branch( const BXNode & n , F && f ) {
   std::vector< std::shared_ptr< BXLink > > kids;
@@ -1266,8 +1266,6 @@ class BXWorker {
    }
   n->branches.clear();
   n->estimates.clear();
-  if( f_c.lifo )
-   std::reverse( kids.begin() , kids.end() );
   for( auto & k : kids ) {
    const double b = f_c.sign() * k->bound;
    if constexpr( std::is_invocable_v< F & , BXNode , double ,
@@ -3361,7 +3359,6 @@ int BranchAndXSolver::PBeFSSolve( std::mutex & globalMutex , int K )
  const bool minimizing =
   ( f_Block->get_objective_sense() != Objective::eMax );
  BXContext c( relTol , absTol , minimizing , boundingProtocol == Eager ,
-              ( solveType == DFS ) || ( solveType == BestFSDive ) ,
               globalMutex , f_deadline , * f_incumbentCell ,
               f_evaluated_nodes );
  for( auto & ws : v_workerSolvers ) {
@@ -3408,6 +3405,7 @@ int BranchAndXSolver::PBeFSSolve( std::mutex & globalMutex , int K )
  o.locality.select = pbefsLocality;
  o.locality.gap = pbefsLocalityGap;
  o.locality.scan = std::size_t( pbefsLocalityScan );
+ o.locality.locked_scan = std::size_t( pbefsLocalityLockedScan );
  if( start_incumbent() != no_incumbent() )
   o.incumbent = c.sign() * start_incumbent();
 

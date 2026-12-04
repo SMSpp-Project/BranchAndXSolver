@@ -1510,6 +1510,7 @@ void test_pbefs_locality( void )
       set_int( bnx , "intBoundingProtocol" , p );
       set_int( bnx , "intPBeFSLocality" , 1 );
       set_int( bnx , "intPBeFSLocalityScan" , 4 );
+      set_int( bnx , "intPBeFSLocalityLockedScan" , 4 );
       set_int( bnx , "intPBeFSTiesByDepth" , ties );
       bnx->set_par( bnx->dbl_par_str2idx( "dblPBeFSLocalityGap" ) , 0.5 );
       inst.block->register_Solver( bnx );
@@ -2757,6 +2758,7 @@ void test_parameters( void )
         BranchAndXSolver::OwnExplorer , "default intTreeExplorer" );
  check( ( get_int( bnx , "intPBeFSLocality" ) == 0 ) &&
         ( get_int( bnx , "intPBeFSLocalityScan" ) == 16 ) &&
+        ( get_int( bnx , "intPBeFSLocalityLockedScan" ) == 1 ) &&
         ( get_int( bnx , "intPBeFSTiesByDepth" ) == 1 ) &&
         ( get_dbl( bnx , "dblPBeFSLocalityGap" ) == 0.25 ) ,
         "defaults of the locality of PBeFS" );

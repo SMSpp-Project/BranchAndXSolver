@@ -9,12 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- the parameters `intPBeFSLocality`, `dblPBeFSLocalityGap` and
-  `intPBeFSLocalityScan`, the selection by locality of PBeFS, by which a
-  worker of the schemes `sequential`, `shared` and `affinity` extracts,
-  among the open nodes whose bound is within a window of the best one, the
-  one whose path from its last node has the fewest Changes (off by default,
-  the window a quarter of the gap and 16 nodes looked at when on), and
+- the parameters `intPBeFSLocality`, `dblPBeFSLocalityGap`,
+  `intPBeFSLocalityScan` and `intPBeFSLocalityLockedScan`, the selection by
+  locality of PBeFS, by which a worker of the schemes `sequential`, `shared`
+  and `affinity` extracts, among the open nodes whose bound is within a
+  window of the best one, the one whose path from its last node has the
+  fewest Changes (off by default; when on, the window is a quarter of the
+  gap, 16 nodes are looked at in the queue of `sequential` and, as in
+  PBeFS, none in the queues under a lock, i.e., that of `shared` and the
+  pool of `affinity`, unless `intPBeFSLocalityLockedScan` is above 1), and
   `intPBeFSTiesByDepth` [1], by which the ties of the open nodes of PBeFS go
   to the deeper node, as in the own best-first search; the scheme
   `affinity` of PBeFS can be named by `strPBeFSScheme`
@@ -90,9 +93,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- PBeFS is at the commit 48e5e2e, whose ties of the open nodes go to the
-  deeper node and then to the last pushed, where they went to the last
-  pushed alone (`intPBeFSTiesByDepth` = 0)
+- PBeFS is at the commit 6ffd4fb of its main, whose ties of the open nodes
+  go to the deeper node and then to the last pushed, where they went to the
+  last pushed alone (`intPBeFSTiesByDepth` = 0), and which pushes the
+  children of a node in the reverse of the order of the branches, so that
+  the first branch is extracted first among siblings of equal key in every
+  scheme and strategy: the branches are given to PBeFS in their order,
+  where they were reversed for depth-first and `BestFSDive`
 
 - the default of `strPBeFSScheme` is `stealing`, where it was `shared`: on
   the knapsacks, whose nodes are cheap and whose moves along the tree

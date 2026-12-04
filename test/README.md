@@ -79,8 +79,9 @@ The cases are:
   best-first search, in both senses, under both bounding protocols, with and
   without the heuristic: both have to evaluate the same number of nodes;
   and the selection by locality of PBeFS (`intPBeFSLocality`) by the
-  schemes `sequential`, `shared` and `affinity`, with the ties of the open
-  nodes by the depth or by the push alone, which has to give the optimum;
+  schemes `sequential`, `shared` and `affinity`, the queues under a lock
+  included (`intPBeFSLocalityLockedScan`), with the ties of the open nodes
+  by the depth or by the push alone, which has to give the optimum;
 - the rounding heuristic, whose incumbent is the solution written back;
 - an empty box and a box with no integer point (whose relaxation is not
   empty), both infeasible, with both bounds at the infinity of the sense;

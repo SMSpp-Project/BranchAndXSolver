@@ -382,6 +382,7 @@ class BranchAndXSolver : public Solver {
                                     ///< State of its father
   intPBeFSLocality ,                ///< the selection by locality of PBeFS
   intPBeFSLocalityScan ,            ///< the nodes it looks at
+  intPBeFSLocalityLockedScan ,      ///< ... in a queue under a lock
   intPBeFSTiesByDepth ,             ///< the ties of PBeFS by the depth
   intLastBXSPar                     ///< first allowed new int parameter
   };
@@ -647,7 +648,15 @@ class BranchAndXSolver : public Solver {
   *   alone. Any other value throws std::invalid_argument.
   *
   * - intPBeFSLocalityScan [16]: the most open nodes, taken in the order of
-  *   the selection, that the selection by locality looks at; <= 0 means 1.
+  *   the selection, that the selection by locality looks at in the queue
+  *   of the scheme sequential (a local queue of the scheme affinity is
+  *   looked at whole within the window); <= 0 means 1.
+  *
+  * - intPBeFSLocalityLockedScan [1]: the same in a queue under a lock (that
+  *   of the scheme shared, the pool of the scheme affinity), where only a
+  *   worker that finds the lock free looks at more than one node; with 1,
+  *   the default of PBeFS, the selection by locality does not look in
+  *   these queues, whose nodes go by the bound alone; <= 0 means 1.
   *
   * - intPBeFSTiesByDepth [1]: if not 0, the ties of the order of the open
   *   nodes of PBeFS go to the deeper node and then to the last pushed, so
@@ -720,6 +729,9 @@ class BranchAndXSolver : public Solver {
    case( intPBeFSLocalityScan ):
     pbefsLocalityScan = std::max( 1 , value );
     break;
+   case( intPBeFSLocalityLockedScan ):
+    pbefsLocalityLockedScan = std::max( 1 , value );
+    break;
    case( intPBeFSTiesByDepth ):
     pbefsTiesByDepth = ( value != 0 );
     break;
@@ -753,10 +765,10 @@ class BranchAndXSolver : public Solver {
   *
   * - dblPBeFSLocalityGap [0.25]: the width of the window of the selection
   *   by locality of PBeFS [see intPBeFSLocality], as a fraction of the gap
-  *   between the incumbent and the best bound of the open nodes, which are
-  *   all in the window while there is no incumbent; 0 leaves only the
-  *   nodes of the best bound, whose ties go by the Changes. A negative
-  *   value throws std::invalid_argument. */
+  *   between the incumbent and the best bound of the open nodes; 0, and
+  *   any value while there is no incumbent, leaves only the nodes of the
+  *   best bound, whose ties go by the Changes. A negative value throws
+  *   std::invalid_argument. */
 
  void set_par( idx_type par , double value ) override {
   switch( par ) {
@@ -1162,6 +1174,7 @@ class BranchAndXSolver : public Solver {
    case( intNodeState ):                 return( 0 );
    case( intPBeFSLocality ):             return( 0 );
    case( intPBeFSLocalityScan ):         return( 16 );
+   case( intPBeFSLocalityLockedScan ):   return( 1 );
    case( intPBeFSTiesByDepth ):          return( 1 );
    }
   return( Solver::get_dflt_int_par( par ) );
@@ -1224,6 +1237,7 @@ class BranchAndXSolver : public Solver {
    case( intNodeState ):                 return( nodeState );
    case( intPBeFSLocality ):             return( pbefsLocality ? 1 : 0 );
    case( intPBeFSLocalityScan ):         return( pbefsLocalityScan );
+   case( intPBeFSLocalityLockedScan ):   return( pbefsLocalityLockedScan );
    case( intPBeFSTiesByDepth ):          return( pbefsTiesByDepth ? 1 : 0 );
    }
   return( Solver::get_int_par( par ) );
@@ -1298,6 +1312,8 @@ class BranchAndXSolver : public Solver {
    return( intPBeFSLocality );
   if( name == "intPBeFSLocalityScan" )
    return( intPBeFSLocalityScan );
+  if( name == "intPBeFSLocalityLockedScan" )
+   return( intPBeFSLocalityLockedScan );
   if( name == "intPBeFSTiesByDepth" )
    return( intPBeFSTiesByDepth );
   return( Solver::int_par_str2idx( name ) );
@@ -1353,6 +1369,7 @@ class BranchAndXSolver : public Solver {
                                       "intNodeState" ,
                                       "intPBeFSLocality" ,
                                       "intPBeFSLocalityScan" ,
+                                      "intPBeFSLocalityLockedScan" ,
                                       "intPBeFSTiesByDepth" };
   if( ( idx >= intSolveMethod ) && ( idx < intLastBXSPar ) )
    return( pars[ idx - intSolveMethod ] );
@@ -2039,6 +2056,8 @@ class BranchAndXSolver : public Solver {
  bool pbefsLocality = false;    ///< see intPBeFSLocality
 
  int pbefsLocalityScan = 16;    ///< see intPBeFSLocalityScan
+
+ int pbefsLocalityLockedScan = 1;  ///< see intPBeFSLocalityLockedScan
 
  bool pbefsTiesByDepth = true;  ///< see intPBeFSTiesByDepth
 
