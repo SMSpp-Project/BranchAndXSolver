@@ -46,7 +46,9 @@ in `InnerBSCfg.txt` (the relaxation alone), `InnerBSCfg-rounding.txt` (the
 relaxation and the heuristic), `InnerBSCfg-estimate.txt` and
 `InnerBSCfg-wrong-estimate.txt` (the relaxations with the estimates) and
 `InnerBSCfg-unresolved.txt` (the advanced partial-result wrapper), which the
-tester reads from this directory.
+tester reads from this directory. The `State` of `BoxRelaxation` is the box of
+the node, so that the tester sees whether a `State` is given back at the node
+it was taken at.
 
 Additional test solvers provide controlled return codes, missing bounds or
 solutions, inconsistent certificates, failures at the root or a child, and
@@ -73,6 +75,13 @@ The cases are:
 - the same strategies and protocols, in both senses, with the tree explored
   by the branch-and-bound of PBeFS (`intTreeExplorer`), and a node
   budget stopping it;
+- the scheme `sequential` of PBeFS with one worker against the own
+  best-first search, in both senses, under both bounding protocols, with and
+  without the heuristic: both have to evaluate the same number of nodes;
+  and the selection by locality of PBeFS (`intPBeFSLocality`) by the
+  schemes `sequential`, `shared` and `affinity`, the queues under a lock
+  included (`intPBeFSLocalityLockedScan`), with the ties of the open nodes
+  by the depth or by the push alone, which has to give the optimum;
 - the rounding heuristic, whose incumbent is the solution written back;
 - an empty box and a box with no integer point (whose relaxation is not
   empty), both infeasible, with both bounds at the infinity of the sense;
@@ -83,9 +92,27 @@ The cases are:
 - a relaxation whose bound is a little worse than its value at every node,
   under both bounding protocols: the bound of the leaves, below the
   incumbent within the tolerances, has to be the bound of the solve;
+- the `State` of the `RelaxationSolver` saved at the nodes and given back
+  before their children (`intNodeState`), with every strategy under both
+  bounding protocols and with the parallel depth-first exploration: the
+  nodes and the optimum are those without it, and each `State` is given back
+  at the box it was taken at;
 - a node budget (`intMaxNodes`) and a time budget (`dblMaxTime`) stopping the
   enumeration, with the status telling which one and no bound claimed on the
   side of the nodes not explored;
+- a solve stopped by a budget and resumed by the next `compute()` from its
+  frontier, serial to serial, serial to parallel with 4 workers, parallel
+  with 4 workers to 2 workers and to serial, with the `State` of the nodes
+  and with a relaxation whose evaluations the time budget interrupts: the
+  resumed solve finds the optimum, the nodes of the two add up to about
+  those of a solve from scratch (exactly, serial to serial), and a change in
+  between discards the frontier;
+- the frontier of a stopped solve written to a file (`strCheckpointFile`)
+  and read back by a new `BranchAndXSolver` on another `Block` with the same
+  data (`strRestartFile`), with another exploration or another number of
+  workers, in both senses: the optimum is found, a file of the other sense is
+  refused, and a `Change` that cannot be serialized (a `GroupChange`) makes
+  `compute()` throw `std::logic_error`, the frontier staying in memory;
 - the parameters: names, defaults, a `ComputeConfig` setting them by name, the
   factory reset, invalid values, a `BlockSolverConfig` replaced on an attached
   `Solver`;
@@ -166,12 +193,14 @@ The additional configurations, read from this directory, are:
 | Configuration | Regression |
 | --- | --- |
 | [InnerBSCfg-bad-certificate.txt](InnerBSCfg-bad-certificate.txt) | Invalid certificates must not publish an incumbent. |
+| [InnerBSCfg-group.txt](InnerBSCfg-group.txt) | A relaxation whose branching Changes are `GroupChange`, which cannot be read back: the frontier cannot be written to a file. |
 | [InnerBSCfg-log-failure.txt](InnerBSCfg-log-failure.txt) | Root and child failures must be logged without leaking the failed child. |
 | [InnerBSCfg-mixed-partial.txt](InnerBSCfg-mixed-partial.txt) | Usable and bound-only results are combined in either solver order, serially and in parallel. |
 | [InnerBSCfg-near-bound.txt](InnerBSCfg-near-bound.txt) | Closing within tolerance must retain the computed bound. |
 | [InnerBSCfg-parallel-partial.txt](InnerBSCfg-parallel-partial.txt) | Bound-only results retain their bounds and the first unresolved status. |
 | [InnerBSCfg-partial.txt](InnerBSCfg-partial.txt) | Return-code boundaries, missing bounds or solutions, sufficiently advanced results, and resumption. |
 | [InnerBSCfg-throw.txt](InnerBSCfg-throw.txt) | An inner Solver that throws, at the root or deeper, serially, in the re-seeding of a retained tree and in PBeFS, must leave none of the Changes of the nodes on the `Block`, and the next solve must find the optimum. |
+| [InnerBSCfg-slow.txt](InnerBSCfg-slow.txt) | A relaxation of 2 milliseconds a node, stopped by its own time limit, whose evaluation the time budget of a solve interrupts: the node stays in the frontier that the next solve resumes. |
 | [InnerBSCfg-time-probe.txt](InnerBSCfg-time-probe.txt) | Propagated time limits, restoration of the original limit, and no stale result extraction after an expired budget. |
 | [BXCfg.txt](BXCfg.txt) | The `ComputeConfig` of the solves from scratch of `test_incremental`. |
 | [BXCfg-reopt.txt](BXCfg-reopt.txt), [BXCfg-reopt-pbefs.txt](BXCfg-reopt-pbefs.txt), [BXCfg-reopt-pbefs-sequential.txt](BXCfg-reopt-pbefs-sequential.txt), [BXCfg-reopt-pbefs-shared.txt](BXCfg-reopt-pbefs-shared.txt), [BXCfg-reopt-pbefs-lazy.txt](BXCfg-reopt-pbefs-lazy.txt) | The kept trees of `test_incremental`: the own serial exploration, and PBeFS by the schemes stealing, sequential and shared, and lazily. |
@@ -185,11 +214,14 @@ During serial result extraction, each provider writes its own feasible
 zero-cost integer solution before capturing it, so a fractional point left
 by another solver cannot be published as that incumbent.
 
-The fixture does not supply independent Block copies. `test_parallel_no_copy`
-checks that parallel depth-first exploration (`intMaxThread` > 1) is refused
-with an exception in that case. Full parallel worker exploration on copyable
-Blocks is not exercised here. The lock-release regression also checks a
-setup exception before exploration.
+The instances of `make()` have a plain `AbstractBlock`, which gives no copy of
+itself: `test_parallel_no_copy` checks that the parallel depth-first
+exploration (`intMaxThread` > 1) is refused with an exception in that case.
+Those of `make_copyable()` have a `BoxBlock`, which gives one
+(`get_R3_Block()`), and the `BoundChange` name the `BoxConstraint` by its
+index, so that each worker explores on its own copy; `test_node_state` and
+`test_resume` use them. The lock-release regression also checks a setup
+exception before exploration.
 
 
 ## Authors

@@ -24,6 +24,8 @@
  *   Solver, which solves the continuous relaxation with BoxSolver, reports
  *   it as a true solution when it is integer, and branches on its most
  *   fractional coordinate by tightening the BoxConstraint (a BoundChange);
+ *   its State [see BoxState] is the box, so that the test sees whether it
+ *   is given back at the node it was taken at;
  *
  * - BoxRounding, a BoxSolver and a (heuristic) ChangeSolver, which rounds
  *   the solution of the relaxation to the nearest integer inside the box;
@@ -50,7 +52,9 @@
  * The test needs nothing but the core, so that the CI of BranchAndXSolver
  * builds this module alone. The relaxation acts on the Block rather than on
  * its own state, hence the parallel depth-first exploration, whose workers
- * move their own Solver independently on the one Block, is not exercised.
+ * move their own Solver independently, needs one copy of the Block for each
+ * of them: the instances of make_copyable() have a BoxBlock, which gives
+ * one, while those of make() have a plain AbstractBlock, which does not.
  *
  * \author Donato Meoli \n
  *         Dipartimento di Informatica \n
@@ -61,14 +65,19 @@
 /*--------------------------------------------------------------------------*/
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <climits>
 #include <cmath>
+#include <cstdio>
+#include <filesystem>
 #include <functional>
 #include <iomanip>
 #include <iostream>
 #include <limits>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <random>
 #include <sstream>
 #include <stdexcept>
@@ -95,38 +104,54 @@ using namespace SMSpp_di_unipi_it;
 /*--------------------------------------------------------------------------*/
 /*---------------------------- CLASS BoundChange ---------------------------*/
 /*--------------------------------------------------------------------------*/
-/// the Change tightening the bounds of a BoxConstraint to the given ones,
-/// or, if exact, setting them; its undo is exact, while those of the
-/// branchings tighten, so that they still split the box of a node after a
-/// Modification of the bounds of the Block
+/// the Change tightening the bounds of the i-th BoxConstraint of the
+/// static group "box" of the Block it is applied to to the given ones, or,
+/// if exact, setting them; its undo is exact, while those of the branchings
+/// tighten, so that they still split the box of a node after a Modification
+/// of the bounds of the Block. Being made of the index, it applies to any
+/// copy of the Block, and it is serialized [see Change::serialize()]
 
 class BoundChange : public Change {
 
  public:
 
- explicit BoundChange( BoxConstraint * c = nullptr , double l = 0 ,
-                       double u = 0 , bool exact = false )
-  : Change() , f_c( c ) , f_l( l ) , f_u( u ) , f_exact( exact ) {}
+ explicit BoundChange( std::size_t i = 0 , double l = 0 , double u = 0 ,
+                       bool exact = false )
+  : Change() , f_i( i ) , f_l( l ) , f_u( u ) , f_exact( exact ) {}
 
  Change * apply( Block * block , bool doUndo = false ,
                  ModParam issueMod = eNoBlck ,
                  ModParam issueAMod = eNoBlck ) override {
-  auto undo = doUndo ? new BoundChange( f_c , f_c->get_lhs() ,
-                                        f_c->get_rhs() , true ) : nullptr;
-  f_c->set_lhs( f_exact ? f_l : std::max( f_l , f_c->get_lhs() ) ,
-                issueMod );
-  f_c->set_rhs( f_exact ? f_u : std::min( f_u , f_c->get_rhs() ) ,
-                issueMod );
+  auto & c = ( *block->get_static_constraint_v< BoxConstraint >( "box" )
+               )[ f_i ];
+  auto undo = doUndo ? new BoundChange( f_i , c.get_lhs() , c.get_rhs() ,
+                                        true ) : nullptr;
+  c.set_lhs( f_exact ? f_l : std::max( f_l , c.get_lhs() ) , issueMod );
+  c.set_rhs( f_exact ? f_u : std::min( f_u , c.get_rhs() ) , issueMod );
   return( undo );
   }
 
+ void serialize( netCDF::NcGroup & group ) const override {
+  Change::serialize( group );
+  group.putAtt( "index" , netCDF::NcInt() , int( f_i ) );
+  group.putAtt( "lower" , netCDF::NcDouble() , f_l );
+  group.putAtt( "upper" , netCDF::NcDouble() , f_u );
+  group.putAtt( "exact" , netCDF::NcInt() , f_exact ? 1 : 0 );
+  }
+
  void deserialize( const netCDF::NcGroup & group ) override {
-  throw( std::logic_error( "BoundChange::deserialize: not supported" ) );
+  int i , e;
+  group.getAtt( "index" ).getValues( & i );
+  group.getAtt( "lower" ).getValues( & f_l );
+  group.getAtt( "upper" ).getValues( & f_u );
+  group.getAtt( "exact" ).getValues( & e );
+  f_i = std::size_t( i );
+  f_exact = ( e != 0 );
   }
 
  private:
 
- BoxConstraint * f_c;  ///< the BoxConstraint
+ std::size_t f_i;      ///< the index of the BoxConstraint
  double f_l;           ///< its new lower bound
  double f_u;           ///< its new upper bound
  bool f_exact;         ///< whether the bounds are set, not tightened
@@ -215,9 +240,33 @@ class BoxBase : public BoxSolver {
 
  /// the compute() of all the BoxBase so far, which tells how many nodes a
  /// solve has evaluated
- static inline int n_compute = 0;
+ static inline std::atomic< int > n_compute = 0;
 
  };  // end( class( BoxBase ) )
+
+/*--------------------------------------------------------------------------*/
+/*------------------------------ CLASS BoxState ----------------------------*/
+/*--------------------------------------------------------------------------*/
+/// the State of a BoxRelaxation: the bounds of the box when it is taken,
+/// which tell whether it is given back at the same node
+
+class BoxState : public State {
+
+ public:
+
+ std::vector< std::pair< double , double > > box;  ///< the bounds
+
+ void deserialize( const netCDF::NcGroup & group ) override {
+  throw( std::logic_error( "BoxState::deserialize: not supported" ) );
+  }
+
+ private:
+
+ SMSpp_insert_in_factory_h;
+
+ };  // end( class( BoxState ) )
+
+SMSpp_insert_in_factory_cpp_0( BoxState );
 
 /*--------------------------------------------------------------------------*/
 /*--------------------------- CLASS BoxRelaxation --------------------------*/
@@ -247,14 +296,15 @@ class BoxRelaxation : public BoxBase , public RelaxationSolver {
   if( j == f_val.size() )
    throw( std::logic_error( "BoxRelaxation::branch: integer solution" ) );
 
-  auto & c = ( *f_box )[ j ];
   const double v = f_val[ j ];
-  Change * down = new BoundChange( & c , - Inf< double >() ,
-                                   std::floor( v ) );
-  Change * up = new BoundChange( & c , std::ceil( v ) , Inf< double >() );
+  Change * down = new BoundChange( j , - Inf< double >() , std::floor( v ) );
+  Change * up = new BoundChange( j , std::ceil( v ) , Inf< double >() );
   f_j = j;
   f_down_first = v - std::floor( v ) < 0.5;
-  trace.push_back( double( j ) + v / 1000 );
+  {
+   std::lock_guard< std::mutex > guard( trace_mutex );
+   trace.push_back( double( j ) + v / 1000 );
+   }
   if( f_down_first )
    return( std::vector< Change * >{ down , up } );
   return( std::vector< Change * >{ up , down } );
@@ -288,9 +338,38 @@ class BoxRelaxation : public BoxBase , public RelaxationSolver {
   return( f_Block->get_Solution( solc , false ) );
   }
 
+ /// the State of the box, as the RelaxationSolver at a node would give it
+ /// [see BranchAndXSolver::intNodeState]
+ State * get_State( void ) const override {
+  ++n_get;
+  auto s = new BoxState;
+  for( const auto & c : *f_box )
+   s->box.emplace_back( c.get_lhs() , c.get_rhs() );
+  return( s );
+  }
+
+ /// count the States given back, and those given at another box
+ void put_State( const State & state ) override {
+  ++n_put;
+  const auto & s = dynamic_cast< const BoxState & >( state );
+  for( std::size_t i = 0 ; i < f_box->size() ; ++i )
+   if( s.box[ i ] != std::make_pair( ( *f_box )[ i ].get_lhs() ,
+                                     ( *f_box )[ i ].get_rhs() ) ) {
+    ++n_wrong;
+    break;
+    }
+  }
+
  /// the coordinate and the value branched upon by every branch() so far,
  /// which tells the order in which the nodes are explored
  static inline std::vector< double > trace;
+ static inline std::mutex trace_mutex;  ///< for the workers
+
+ /// the States taken and given back by all the BoxRelaxation so far, and
+ /// those given back at a box other than the one they were taken at
+ static inline std::atomic< int > n_get = 0;
+ static inline std::atomic< int > n_put = 0;
+ static inline std::atomic< int > n_wrong = 0;
 
  protected:
 
@@ -341,6 +420,78 @@ class BoxThrow : public BoxRelaxation
  };
 
 SMSpp_insert_in_factory_cpp_0( BoxThrow );
+
+/// the BoxRelaxation whose compute() takes 2 milliseconds, or its own time
+/// limit if smaller, in which case it stops with its (valid) bound and no
+/// solution: the time budget of a solve then interrupts an evaluation
+class BoxSlow : public BoxRelaxation
+{
+ public:
+ using BoxRelaxation::set_par;
+ void set_par( idx_type par , double value ) override {
+  if( par == Solver::dblMaxTime )
+   limit = value;
+  else
+   BoxRelaxation::set_par( par , value );
+  }
+ double get_dbl_par( idx_type par ) const override {
+  return( par == Solver::dblMaxTime ? limit
+                                     : BoxRelaxation::get_dbl_par( par ) );
+  }
+ int compute( bool changedvars = true ) override {
+  cut = limit < 0.002;
+  std::this_thread::sleep_for( std::chrono::duration< double >(
+                                         cut ? std::max( limit , 0.0 ) :
+                                         0.002 ) );
+  const int status = BoxRelaxation::compute( changedvars );
+  if( cut && ( status == kOK ) ) {
+   ++n_cut;
+   return( kStopTime );
+   }
+  return( status );
+  }
+ bool has_var_solution( void ) override {
+  return( ( ! cut ) && BoxRelaxation::has_var_solution() );
+  }
+ bool has_true_var_solution( void ) override {
+  return( ( ! cut ) && BoxRelaxation::has_true_var_solution() );
+  }
+ /// the compute() stopped by their time limit so far
+ static inline std::atomic< int > n_cut = 0;
+
+ private:
+ double limit = std::numeric_limits< double >::infinity();
+ bool cut = false;  ///< whether the last compute() was stopped
+ SMSpp_insert_in_factory_h;
+ };
+
+SMSpp_insert_in_factory_cpp_0( BoxSlow );
+
+/// the BoxRelaxation whose branching Changes are GroupChange, which cannot
+/// be read back [see GroupChange::deserialize()]
+class BoxGroupBranch : public BoxRelaxation
+{
+ public:
+ Change * apply( Change * chg , bool doUndo = false ) override {
+  if( dynamic_cast< GroupChange * >( chg ) )
+   return( chg->apply( f_Block , doUndo , eNoMod , eNoMod ) );
+  return( BoxRelaxation::apply( chg , doUndo ) );
+  }
+ std::vector< Change * > branch( void ) override {
+  auto branches = BoxRelaxation::branch();
+  for( auto & c : branches ) {
+   auto g = new GroupChange();
+   g->add( c );
+   c = g;
+   }
+  return( branches );
+  }
+
+ private:
+ SMSpp_insert_in_factory_h;
+ };
+
+SMSpp_insert_in_factory_cpp_0( BoxGroupBranch );
 
 /*--------------------------------------------------------------------------*/
 /*---------------------------- CLASS BoxRounding ---------------------------*/
@@ -755,13 +906,13 @@ void check( bool ok , const std::string & what )
 /// random data, with fixed seed: fractional bounds and a fractional
 /// unconstrained optimum in each coordinate
 
-std::vector< Coord > random_data( unsigned seed , bool max )
+std::vector< Coord > random_data( unsigned seed , bool max , int n = N )
 {
  std::mt19937 rg( seed );
  std::uniform_real_distribution< double > ul( -4 , -0.5 ) , uu( 0.5 , 4 ) ,
   ua( 0.5 , 2 ) , ub( -6 , 6 );
  std::vector< Coord > data;
- for( int i = 0 ; i < N ; ++i ) {
+ for( int i = 0 ; i < n ; ++i ) {
   const double l = ul( rg ) , u = uu( rg ) , a = ua( rg ) , b = ub( rg );
   data.push_back( { l , u , max ? - a : a , b } );
   }
@@ -869,6 +1020,82 @@ Instance make( unsigned seed , bool max )
  inst.data = random_data( seed , max );
  inst.max = max;
  build( inst );
+ return( inst );
+ }
+
+/*--------------------------------------------------------------------------*/
+/// the storage of the groups and of the Objective of a BoxBlock, a base of
+/// it so that it outlives the AbstractBlock, which clear()-s them
+
+struct BoxStorage {
+ std::vector< ColVariable > f_xs;      ///< the ColVariable
+ std::vector< BoxConstraint > f_boxes;  ///< their bounds
+ FRealObjective * f_obj = nullptr;     ///< the Objective
+ explicit BoxStorage( std::size_t n ) : f_xs( n ) , f_boxes( n ) {}
+ ~BoxStorage() { delete f_obj; }
+ };
+
+/// the AbstractBlock of an instance that gives an identical copy of itself
+/// [see Block::get_R3_Block()], so that the parallel depth-first
+/// exploration can give one to each of its workers
+
+class BoxBlock : private BoxStorage , public AbstractBlock {
+
+ public:
+
+ BoxBlock( const std::vector< Coord > & data , bool max )
+  : BoxStorage( data.size() ) , AbstractBlock() , f_data( data ) ,
+    f_max( max ) {
+  add_static_variable( f_xs , "x" );
+  DQuadFunction::v_coeff_triple triples;
+  for( std::size_t i = 0 ; i < data.size() ; ++i ) {
+   f_boxes[ i ].set_variable( & f_xs[ i ] );
+   f_boxes[ i ].set_lhs( data[ i ].l );
+   f_boxes[ i ].set_rhs( data[ i ].u );
+   triples.emplace_back( & f_xs[ i ] , data[ i ].b , data[ i ].q );
+   }
+  add_static_constraint( f_boxes , "box" );
+  f_obj = new FRealObjective( this , new DQuadFunction(
+                                                    std::move( triples ) ) );
+  f_obj->set_sense( max ? Objective::eMax : Objective::eMin , eNoMod );
+  set_objective( f_obj );
+  }
+
+ /// the copy, with the bounds that the box has now
+ Block * get_R3_Block( Configuration * r3bc = nullptr ,
+                       Block * base = nullptr ,
+                       Block * father = nullptr ) override {
+  if( r3bc || base )
+   return( AbstractBlock::get_R3_Block( r3bc , base , father ) );
+  auto data = f_data;
+  for( std::size_t i = 0 ; i < data.size() ; ++i ) {
+   data[ i ].l = f_boxes[ i ].get_lhs();
+   data[ i ].u = f_boxes[ i ].get_rhs();
+   }
+  return( new BoxBlock( data , f_max ) );
+  }
+
+ DQuadFunction * function( void ) {
+  return( static_cast< DQuadFunction * >( f_obj->get_function() ) );
+  }
+
+ private:
+
+ std::vector< Coord > f_data;  ///< the data it was built out of
+ bool f_max;                   ///< whether it is a maximization
+
+ };  // end( class( BoxBlock ) )
+
+/// an instance with random data and \p n ColVariable whose Block gives a
+/// copy of itself [see BoxBlock]
+Instance make_copyable( unsigned seed , bool max , int n )
+{
+ Instance inst;
+ inst.data = random_data( seed , max , n );
+ inst.max = max;
+ auto b = new BoxBlock( inst.data , max );
+ inst.block = b;
+ inst.f = b->function();
  return( inst );
  }
 
@@ -1029,6 +1256,11 @@ void solve_and_check_usable_partial( Solver * bnx , Instance & inst ,
 void destroy( Instance & inst )
 {
  inst.block->unregister_Solvers( true );
+ if( dynamic_cast< BoxBlock * >( inst.block ) ) {  // it owns its Objective
+  delete inst.block;
+  inst.block = nullptr;
+  return;
+  }
  auto obj = inst.block->get_objective();
  delete inst.block;  // it clear()-s the Objective, which is then deleted
  delete obj;
@@ -1120,7 +1352,8 @@ void test_tree_explorer( void )
                                    "deterministic" , "selfsplit" ,
                                    "stealing" , "multiqueue" ,
                                    "depthbounded" , "budget" ,
-                                   "stackstealing" , "ordered" };
+                                   "stackstealing" , "ordered" ,
+                                   "affinity" };
 
  bool refused = false;
  auto none = new_bnx();
@@ -1217,6 +1450,77 @@ void test_tree_explorer( void )
            std::to_string( status ) + ", not kInfeasible" );
     destroy( inst );
     }
+ }
+
+/*--------------------------------------------------------------------------*/
+/// the scheme sequential of PBeFS with one worker evaluates the nodes of
+/// the own best-first search, in both senses, under both bounding
+/// protocols, with and without the heuristic, since the values that the
+/// eager evaluation of a child finds reach the incumbent of PBeFS at once;
+/// the selection by locality [see intPBeFSLocality], by the schemes that
+/// have it, and the ties by the push alone [see intPBeFSTiesByDepth] give
+/// the optimum
+
+void test_pbefs_locality( void )
+{
+ std::cout << "PBeFS against the own best-first search, and its "
+           << "locality" << std::endl;
+ for( const std::string cfg : { "InnerBSCfg.txt" ,
+                                "InnerBSCfg-rounding.txt" } )
+  for( unsigned seed : { 7u , 11u , 13u } )
+   for( bool max : { false , true } )
+    for( int p = 0 ; p < 2 ; ++p ) {
+     long nodes[ 2 ];
+     const std::string name = cfg + ", seed " + std::to_string( seed ) +
+                              ( max ? ", max, " : ", min, " ) +
+                              ( p ? "lazy" : "eager" );
+     for( int t : { int( BranchAndXSolver::OwnExplorer ) ,
+                    int( BranchAndXSolver::PBeFS ) } ) {
+      auto inst = make( seed , max );
+      auto bnx = new_bnx( cfg );
+      set_int( bnx , "intTreeExplorer" , t );
+      set_str( bnx , "strPBeFSScheme" , "sequential" );
+      set_int( bnx , "intSolveMethod" , BranchAndXSolver::BestFS );
+      set_int( bnx , "intBoundingProtocol" , p );
+      inst.block->register_Solver( bnx );
+      solve_and_check( bnx , inst , std::string( t ? "PBeFS, " : "own, " )
+                       + name );
+      nodes[ t ] = long( dynamic_cast< BranchAndXSolver * >( bnx )
+                         ->get_evaluated_nodes() );
+      destroy( inst );
+      }
+     std::cout << "  " << name << ": own " << nodes[ 0 ] << " nodes, PBeFS "
+               << nodes[ 1 ] << std::endl;
+     check( nodes[ 0 ] == nodes[ 1 ] , name + ": PBeFS evaluates " +
+            std::to_string( nodes[ 1 ] ) + " nodes, the own search " +
+            std::to_string( nodes[ 0 ] ) );
+     }
+
+ const char * method[] = { "BestFS" , "BestFSDive" };
+ for( const std::string t : { "sequential" , "shared" , "affinity" } )
+  for( bool max : { false , true } )
+   for( int m = 0 ; m < 2 ; ++m )
+    for( int p = 0 ; p < 2 ; ++p )
+     for( int ties = 0 ; ties < 2 ; ++ties ) {
+      auto inst = make( max ? 11 : 7 , max );
+      auto bnx = new_bnx( "InnerBSCfg-rounding.txt" );
+      set_int( bnx , "intTreeExplorer" , BranchAndXSolver::PBeFS );
+      set_str( bnx , "strPBeFSScheme" , t );
+      set_int( bnx , "intSolveMethod" , m ? BranchAndXSolver::BestFSDive
+                                          : BranchAndXSolver::BestFS );
+      set_int( bnx , "intBoundingProtocol" , p );
+      set_int( bnx , "intPBeFSLocality" , 1 );
+      set_int( bnx , "intPBeFSLocalityScan" , 4 );
+      set_int( bnx , "intPBeFSLocalityLockedScan" , 4 );
+      set_int( bnx , "intPBeFSTiesByDepth" , ties );
+      bnx->set_par( bnx->dbl_par_str2idx( "dblPBeFSLocalityGap" ) , 0.5 );
+      inst.block->register_Solver( bnx );
+      solve_and_check( bnx , inst , "PBeFS " + t + ", locality, " +
+                       ( max ? "max, " : "min, " ) + method[ m ] +
+                       ( p ? ", lazy" : ", eager" ) +
+                       ( ties ? "" : ", ties by push" ) );
+      destroy( inst );
+      }
  }
 
 /*--------------------------------------------------------------------------*/
@@ -1912,7 +2216,8 @@ void test_limits( void )
 {
  std::cout << "node and time limits" << std::endl;
  // the next compute() goes on, nothing having changed, once the budget is
- // lifted: from scratch, or from the retained tree [see intReoptimize]
+ // lifted, from the frontier of the stopped solve, retained tree or not
+ // [see intReoptimize]
  for( int reopt : { 0 , 1 } )
   for( bool max : { false , true } ) {
    const std::string tag = std::string( max ? ", max" : ", min" ) +
@@ -1940,6 +2245,352 @@ void test_limits( void )
   solve_and_check( bnx , inst , "no time limit" + tag );
   destroy( inst );
   }
+ }
+
+/*--------------------------------------------------------------------------*/
+/// the States of the RelaxationSolver given back at the father of a node
+/// [see intNodeState]: the same nodes and the same optimum as without them,
+/// and each State given back at the box it was taken at, by every strategy
+/// under both bounding protocols and by the parallel depth-first
+/// exploration, whose workers have States taken by the others
+
+void test_node_state( void )
+{
+ std::cout << "States of the nodes" << std::endl;
+ const char * method[] = { "DFS" , "BFS" , "BestFS" , "BestFSDive" ,
+                          "BestEstimate" };
+ const auto reset = []() {
+  BoxRelaxation::n_get = 0;
+  BoxRelaxation::n_put = 0;
+  BoxRelaxation::n_wrong = 0;
+  };
+ for( int m = 0 ; m < 5 ; ++m )
+  for( int p = 0 ; p < 2 ; ++p ) {
+   const std::string tag = std::string( "States, " ) + method[ m ] +
+                           ( p ? ", lazy" : ", eager" );
+   long nodes[ 2 ];
+   for( int st : { 0 , 1 } ) {
+    auto inst = make( 7 , false );
+    auto bnx = new_bnx();
+    set_int( bnx , "intSolveMethod" , m );
+    set_int( bnx , "intBoundingProtocol" , p );
+    set_int( bnx , "intNodeState" , st );
+    inst.block->register_Solver( bnx );
+    reset();
+    solve_and_check( bnx , inst , tag + ( st ? ", on" : ", off" ) );
+    nodes[ st ] = static_cast< BranchAndXSolver * >( bnx )
+                                                    ->get_evaluated_nodes();
+    if( st ) {
+     std::cout << "  nodes " << nodes[ st ] << ", States taken "
+               << BoxRelaxation::n_get << ", given back "
+               << BoxRelaxation::n_put << std::endl;
+     check( BoxRelaxation::n_put > 0 , tag + ": no State given back" );
+     check( BoxRelaxation::n_wrong == 0 , tag + ": " +
+            std::to_string( BoxRelaxation::n_wrong ) +
+            " States given back at another node" );
+     }
+    else
+     check( BoxRelaxation::n_get == 0 , tag + ": States taken when off" );
+    destroy( inst );
+    }
+   check( nodes[ 0 ] == nodes[ 1 ] , tag + ": nodes " +
+          std::to_string( nodes[ 1 ] ) + " on, " +
+          std::to_string( nodes[ 0 ] ) + " off" );
+   }
+
+ for( int K : { 2 , 4 } ) {
+  const std::string tag = "States, parallel DFS, " + std::to_string( K ) +
+                          " workers";
+  auto inst = make_copyable( 7 , false , 10 );
+  auto bnx = new_bnx();
+  set_int( bnx , "intSolveMethod" , BranchAndXSolver::DFS );
+  set_int( bnx , "intMaxThread" , K );
+  set_int( bnx , "intNodeState" , 1 );
+  inst.block->register_Solver( bnx );
+  reset();
+  solve_and_check( bnx , inst , tag );
+  std::cout << "  nodes " << static_cast< BranchAndXSolver * >( bnx )
+                                              ->get_evaluated_nodes()
+            << ", States taken " << BoxRelaxation::n_get
+            << ", given back " << BoxRelaxation::n_put << std::endl;
+  check( BoxRelaxation::n_put > 0 , tag + ": no State given back" );
+  check( BoxRelaxation::n_wrong == 0 , tag + ": " +
+         std::to_string( BoxRelaxation::n_wrong ) +
+         " States given back at another node" );
+  destroy( inst );
+  }
+ }
+
+/*--------------------------------------------------------------------------*/
+/// a solve stopped by a budget and resumed by the next compute() [see
+/// "Stopping and resuming" in BranchAndXSolver.h]: serial to serial (both
+/// bounding protocols), serial to parallel with 4 workers, parallel with 4
+/// workers to parallel with 2 and to serial, the States of the nodes on and
+/// a stop by time; the resumed solve finds the optimum, and the nodes of
+/// the stopped solve and of the resumed one add up to about those of a
+/// solve from scratch. A change of the Objective in between discards the
+/// frontier, and the next solve is that of the new data
+
+void test_resume( void )
+{
+ std::cout << "a stopped solve resumed" << std::endl;
+ const auto nodes = []( Solver * bnx ) {
+  return( static_cast< BranchAndXSolver * >( bnx )->get_evaluated_nodes() );
+  };
+ // the exploration of a solve: strategy, bounding protocol and workers
+ struct Run {
+  int method , protocol , K;
+  };
+ const auto set = [ & ]( Solver * bnx , const Run & r ) {
+  set_int( bnx , "intSolveMethod" , r.method );
+  set_int( bnx , "intBoundingProtocol" , r.protocol );
+  set_int( bnx , "intMaxThread" , r.K );
+  };
+ const auto name = []( const Run & r ) {
+  const char * method[] = { "DFS" , "BFS" , "BestFS" , "BestFSDive" ,
+                           "BestEstimate" };
+  return( std::string( method[ r.method ] ) +
+          ( r.protocol ? " lazy" : "" ) +
+          ( r.K > 1 ? " K=" + std::to_string( r.K ) : "" ) );
+  };
+ using BXS = BranchAndXSolver;
+ const Run serialBest{ BXS::BestFS , BXS::Eager , 0 };
+ const Run serialLazy{ BXS::BestFS , BXS::Lazy , 0 };
+ const Run serialDFS{ BXS::DFS , BXS::Eager , 0 };
+ const Run par4{ BXS::DFS , BXS::Eager , 4 };
+ const Run par2{ BXS::DFS , BXS::Eager , 2 };
+ // the solve from scratch, the solve stopped after a third of its nodes
+ // and the resumed ones, the last of which has no budget
+ const auto chain = [ & ]( const Run & first ,
+                           const std::vector< Run > & then ,
+                           int states , bool exact ) {
+  std::string tag = "resume, " + name( first );
+  for( const auto & r : then )
+   tag += " -> " + name( r );
+  if( states )
+   tag += ", States";
+  long scratch;
+  {
+   auto inst = make_copyable( 7 , false , 10 );
+   auto bnx = new_bnx();
+   set( bnx , first );
+   inst.block->register_Solver( bnx );
+   solve_and_check( bnx , inst , tag + ", from scratch" );
+   scratch = nodes( bnx );
+   destroy( inst );
+   }
+  auto inst = make_copyable( 7 , false , 10 );
+  auto bnx = new_bnx();
+  set( bnx , first );
+  set_int( bnx , "intNodeState" , states );
+  set_int( bnx , "intMaxNodes" , std::max( 2L , scratch / 3 ) );
+  inst.block->register_Solver( bnx );
+  BoxRelaxation::n_wrong = 0;
+  solve_and_check_stop( bnx , inst , Solver::kStopIter , tag + ", stopped" );
+  long total = nodes( bnx );
+  for( std::size_t i = 0 ; i < then.size() ; ++i ) {
+   set( bnx , then[ i ] );
+   if( i + 1 < then.size() )
+    solve_and_check_stop( bnx , inst , Solver::kStopIter ,
+                          tag + ", resumed " + std::to_string( i + 1 ) );
+   else {
+    set_int( bnx , "intMaxNodes" , 0 );
+    solve_and_check( bnx , inst , tag + ", resumed" );
+    }
+   total += nodes( bnx );
+   }
+  std::cout << "  nodes " << total << " stopped and resumed, " << scratch
+            << " from scratch" << std::endl;
+  if( exact )
+   check( total == scratch , tag + ": " + std::to_string( total ) +
+          " nodes, " + std::to_string( scratch ) + " from scratch" );
+  else
+   check( total <= 2 * scratch + 8 , tag + ": " + std::to_string( total ) +
+          " nodes, " + std::to_string( scratch ) + " from scratch" );
+  check( BoxRelaxation::n_wrong == 0 , tag + ": States given back at "
+         "another node" );
+  destroy( inst );
+  };
+
+ // the serial ones go on exactly where they stopped
+ chain( serialBest , { serialBest } , 0 , true );
+ chain( serialLazy , { serialLazy } , 0 , true );
+ chain( serialDFS , { serialDFS } , 1 , true );
+ chain( serialBest , { par4 } , 0 , false );
+ chain( serialLazy , { par4 } , 1 , false );
+ chain( par4 , { par4 } , 0 , false );
+ chain( par4 , { par2 } , 1 , false );
+ chain( par4 , { par2 , serialBest } , 0 , false );
+ chain( par4 , { serialLazy } , 0 , false );
+
+ // a stop by time, with a relaxation that takes 2 milliseconds a node,
+ // which may interrupt an evaluation; resumed by the other exploration
+ for( const Run & r : { serialBest , serialLazy , par4 } ) {
+  const std::string tag = "resume, " + name( r ) + ", stopped by time";
+  auto inst = make_copyable( 7 , false , 10 );
+  auto bnx = new_bnx( "InnerBSCfg-slow.txt" );
+  set( bnx , r );
+  const auto t = bnx->dbl_par_str2idx( "dblMaxTime" );
+  bnx->set_par( t , 0.05 );
+  inst.block->register_Solver( bnx );
+  BoxSlow::n_cut = 0;
+  solve_and_check_stop( bnx , inst , Solver::kStopTime , tag );
+  const long stopped = nodes( bnx );
+  const int cut = BoxSlow::n_cut;
+  bnx->set_par( t , INF );
+  set( bnx , r.K > 1 ? serialBest : par4 );
+  solve_and_check( bnx , inst , tag + ", resumed" );
+  std::cout << "  nodes " << stopped << " stopped (" << cut
+            << " interrupted), " << nodes( bnx ) << " resumed" << std::endl;
+  destroy( inst );
+  }
+
+ // a change in between: the frontier is discarded
+ {
+  auto inst = make( 7 , false );
+  auto bnx = new_bnx();
+  set_int( bnx , "intMaxNodes" , 3 );
+  inst.block->register_Solver( bnx );
+  solve_and_check_stop( bnx , inst , Solver::kStopIter ,
+                        "resume, then a change, stopped" );
+  for( int i : { 0 , 3 } ) {
+   inst.data[ i ].b += 5;
+   inst.f->modify_term( i , inst.data[ i ].b , inst.data[ i ].q );
+   }
+  set_int( bnx , "intMaxNodes" , 0 );
+  solve_and_check( bnx , inst , "resume, then a change, solved" );
+  destroy( inst );
+  }
+ }
+
+/*--------------------------------------------------------------------------*/
+/// the frontier of a stopped solve written to a file [see
+/// strCheckpointFile], out of which a new BranchAndXSolver on another Block
+/// with the same data goes on [see strRestartFile] by another exploration
+/// or with another number of workers, finding the optimum, in both senses;
+/// a file written for the other sense is refused, and a Change that cannot
+/// be serialized makes compute() throw std::logic_error, the frontier
+/// staying in memory for the next compute()
+
+void test_checkpoint( void )
+{
+ std::cout << "a frontier written to a file and read back" << std::endl;
+ const std::string file = ( std::filesystem::temp_directory_path() /
+                            ( "BranchAndXSolver-frontier-" + std::to_string(
+                              std::chrono::steady_clock::now()
+                              .time_since_epoch().count() ) + ".nc" ) )
+                          .string();
+ const auto nodes = []( Solver * bnx ) {
+  return( static_cast< BranchAndXSolver * >( bnx )->get_evaluated_nodes() );
+  };
+ struct Run {
+  int method , K;
+  };
+ const auto set = [ & ]( Solver * bnx , const Run & r ) {
+  set_int( bnx , "intSolveMethod" , r.method );
+  set_int( bnx , "intMaxThread" , r.K );
+  };
+ const auto name = []( const Run & r ) {
+  return( std::string( r.method == BranchAndXSolver::DFS ? "DFS" :
+                       "BestFS" ) +
+          ( r.K > 1 ? " K=" + std::to_string( r.K ) : "" ) );
+  };
+ const Run par4{ BranchAndXSolver::DFS , 4 };
+ const Run par2{ BranchAndXSolver::DFS , 2 };
+ const Run best{ BranchAndXSolver::BestFS , 0 };
+
+ const auto chain = [ & ]( const Run & first , const Run & then , bool max ,
+                           int states ) {
+  const std::string tag = "checkpoint, " + name( first ) + " -> " +
+                          name( then ) + ( max ? ", max" : ", min" ) +
+                          ( states ? ", States" : "" );
+  const unsigned seed = max ? 11 : 7;
+  long scratch;
+  {
+   auto inst = make_copyable( seed , max , 10 );
+   auto bnx = new_bnx();
+   set( bnx , first );
+   inst.block->register_Solver( bnx );
+   solve_and_check( bnx , inst , tag + ", from scratch" );
+   scratch = nodes( bnx );
+   destroy( inst );
+   }
+  long stopped;
+  {
+   auto inst = make_copyable( seed , max , 10 );
+   auto bnx = new_bnx();
+   set( bnx , first );
+   set_int( bnx , "intNodeState" , states );
+   set_int( bnx , "intMaxNodes" , std::max( 2L , scratch / 3 ) );
+   set_str( bnx , "strCheckpointFile" , file );
+   inst.block->register_Solver( bnx );
+   solve_and_check_stop( bnx , inst , Solver::kStopIter ,
+                         tag + ", stopped" );
+   stopped = nodes( bnx );
+   destroy( inst );
+   }
+  auto inst = make_copyable( seed , max , 10 );
+  auto bnx = new_bnx();
+  set( bnx , then );
+  set_int( bnx , "intNodeState" , states );
+  set_str( bnx , "strRestartFile" , file );
+  inst.block->register_Solver( bnx );
+  solve_and_check( bnx , inst , tag + ", restarted" );
+  const long total = stopped + nodes( bnx );
+  std::cout << "  nodes " << stopped << " stopped + " << nodes( bnx )
+            << " restarted, " << scratch << " from scratch" << std::endl;
+  check( total <= 2 * scratch + 8 , tag + ": " + std::to_string( total ) +
+         " nodes, " + std::to_string( scratch ) + " from scratch" );
+  destroy( inst );
+  };
+
+ chain( par4 , par2 , false , 0 );
+ chain( par4 , best , false , 1 );
+ chain( best , par4 , false , 0 );
+ chain( best , best , true , 0 );
+
+ // the file of the maximization, the last one, read for a minimization:
+ // refused, and the next compute() solves from scratch
+ {
+  auto inst = make_copyable( 7 , false , 10 );
+  auto bnx = new_bnx();
+  set_str( bnx , "strRestartFile" , file );
+  inst.block->register_Solver( bnx );
+  bool refused = false;
+  try {
+   bnx->compute();
+   }
+  catch( const std::invalid_argument & e ) {
+   refused = std::string( e.what() ).rfind( "BranchAndXSolver::" , 0 ) == 0;
+   }
+  check( refused , "checkpoint, the other sense: not refused" );
+  solve_and_check( bnx , inst , "checkpoint, the other sense, from scratch" );
+  destroy( inst );
+  }
+
+ // a Change that cannot be serialized
+ {
+  auto inst = make( 7 , false );
+  auto bnx = new_bnx( "InnerBSCfg-group.txt" );
+  set_int( bnx , "intMaxNodes" , 3 );
+  set_str( bnx , "strCheckpointFile" , file );
+  inst.block->register_Solver( bnx );
+  bool thrown = false;
+  try {
+   bnx->compute();
+   }
+  catch( const std::logic_error & e ) {
+   thrown = std::string( e.what() ).rfind( "BranchAndXSolver::" , 0 ) == 0;
+   std::cout << "  " << e.what() << std::endl;
+   }
+  check( thrown , "checkpoint, a GroupChange: no std::logic_error" );
+  set_int( bnx , "intMaxNodes" , 0 );
+  set_str( bnx , "strCheckpointFile" , "" );
+  solve_and_check( bnx , inst , "checkpoint, a GroupChange, resumed" );
+  destroy( inst );
+  }
+
+ std::remove( file.c_str() );
  }
 
 /*--------------------------------------------------------------------------*/
@@ -2084,6 +2735,11 @@ void test_parameters( void )
         "string parameter name round trip" );
  check( n_int == BranchAndXSolver::intLastBXSPar ,
         "number of int parameters" );
+ const int d = BranchAndXSolver::dblPBeFSLocalityGap;
+ check( bnx->dbl_par_str2idx( bnx->dbl_par_idx2str( d ) ) == d ,
+        "double parameter name round trip" );
+ check( bnx->get_num_dbl_par() == BranchAndXSolver::dblLastBXSPar ,
+        "number of double parameters" );
  const int vi = BranchAndXSolver::vintPBeFSRace;
  const int vs = BranchAndXSolver::vstrWorkerBlockSolverConfigurationFile;
  check( bnx->vint_par_str2idx( bnx->vint_par_idx2str( vi ) ) == vi ,
@@ -2101,6 +2757,12 @@ void test_parameters( void )
         "default intMaxNodes" );
  check( bnx->get_dflt_int_par( BranchAndXSolver::intTreeExplorer ) ==
         BranchAndXSolver::OwnExplorer , "default intTreeExplorer" );
+ check( ( get_int( bnx , "intPBeFSLocality" ) == 0 ) &&
+        ( get_int( bnx , "intPBeFSLocalityScan" ) == 16 ) &&
+        ( get_int( bnx , "intPBeFSLocalityLockedScan" ) == 1 ) &&
+        ( get_int( bnx , "intPBeFSTiesByDepth" ) == 1 ) &&
+        ( get_dbl( bnx , "dblPBeFSLocalityGap" ) == 0.25 ) ,
+        "defaults of the locality of PBeFS" );
 
  // a ComputeConfig sets them by name, the double ones included
  ComputeConfig cc;
@@ -2110,6 +2772,8 @@ void test_parameters( void )
  cc.dbl_pars.push_back( { "dblMaxTime" , 12.5 } );
  cc.dbl_pars.push_back( { "dblRelAcc" , 1e-9 } );
  cc.dbl_pars.push_back( { "dblAbsAcc" , 1e-7 } );
+ cc.dbl_pars.push_back( { "dblPBeFSLocalityGap" , 0.125 } );
+ cc.int_pars.push_back( { "intPBeFSLocality" , 1 } );
  cc.str_pars.push_back( { "strNameOfBlockSolverConfigurationFile" ,
                           "InnerBSCfg-rounding.txt" } );
  cc.vint_pars.push_back( { "vintPBeFSRace" , { BranchAndXSolver::DFS ,
@@ -2130,6 +2794,10 @@ void test_parameters( void )
  check( get_dbl( bnx , "dblMaxTime" ) == 12.5 , "dblMaxTime by name" );
  check( get_dbl( bnx , "dblRelAcc" ) == 1e-9 , "dblRelAcc by name" );
  check( get_dbl( bnx , "dblAbsAcc" ) == 1e-7 , "dblAbsAcc by name" );
+ check( get_dbl( bnx , "dblPBeFSLocalityGap" ) == 0.125 ,
+        "dblPBeFSLocalityGap by name" );
+ check( get_int( bnx , "intPBeFSLocality" ) == 1 ,
+        "intPBeFSLocality by name" );
  check( get_str( bnx , "strNameOfBlockSolverConfigurationFile" ) ==
         "InnerBSCfg-rounding.txt" , "the BlockSolverConfig file by name" );
  check( bnx->get_vint_par( vi ) == std::vector< int >{
@@ -2159,6 +2827,16 @@ void test_parameters( void )
  check( refused( "intSolveMethod" , 9 ) , "intSolveMethod = 9 accepted" );
  check( refused( "intBoundingProtocol" , -1 ) ,
         "intBoundingProtocol = -1 accepted" );
+ check( refused( "intPBeFSLocality" , 2 ) ,
+        "intPBeFSLocality = 2 accepted" );
+ bool negative = false;
+ try {
+  bnx->set_par( d , -1.0 );
+  }
+ catch( std::invalid_argument & ) {
+  negative = true;
+  }
+ check( negative , "dblPBeFSLocalityGap = -1 accepted" );
 
  // a missing BlockSolverConfig file is refused
  bool thrown = false;
@@ -2198,6 +2876,9 @@ void test_parameters( void )
         "intSolveMethod after the reset" );
  check( get_dbl( bnx , "dblMaxTime" ) == INF , "dblMaxTime after the reset"
         );
+ check( ( get_int( bnx , "intPBeFSLocality" ) == 0 ) &&
+        ( get_dbl( bnx , "dblPBeFSLocalityGap" ) == 0.25 ) ,
+        "the locality of PBeFS after the reset" );
  check( bnx->get_str_par( s ).empty() , "the file name after the reset" );
  check( bnx->get_vint_par( vi ).empty() && bnx->get_vstr_par( vs ).empty() ,
         "the vector parameters after the reset" );
@@ -2533,6 +3214,92 @@ void test_incremental( void )
  }
 
 /*--------------------------------------------------------------------------*/
+/// all the data of the instance replaced by those of another seed, by the
+/// Modification of each bound and of each term, as a reload does
+
+void reload( Instance & inst , unsigned seed )
+{
+ inst.data = random_data( seed , inst.max );
+ for( std::size_t i = 0 ; i < inst.data.size() ; ++i ) {
+  ( *inst.box )[ i ].set_rhs( inst.data[ i ].u );
+  ( *inst.box )[ i ].set_lhs( inst.data[ i ].l );
+  inst.f->modify_term( i , inst.data[ i ].b , inst.data[ i ].q );
+  }
+ }
+
+/*--------------------------------------------------------------------------*/
+/// re-solves of a retained tree after the data of the Block are all
+/// replaced, as a reload does, and after restrictions: each value is that of
+/// a solve from scratch, and the nodes evaluated by the retained tree stay
+/// within twice those from scratch, i.e., the frontier does not grow with
+/// the re-solves
+
+void test_kept_tree_growth( void )
+{
+ std::cout << "re-solves of a kept tree after reloads and restrictions"
+           << std::endl;
+ for( bool max : { false , true } ) {
+  auto kept = make( 7 , max );
+  auto scratch = make( 7 , max );
+  auto bk = new_bnx();
+  auto bs = new_bnx();
+  set_int( bk , "intReoptimize" , 1 );
+  kept.block->register_Solver( bk );
+  scratch.block->register_Solver( bs );
+  const std::string tag = max ? "max" : "min";
+  long total_k = 0 , total_s = 0;
+  bool ok = true;
+  const auto solve = [ & ]( const std::string & what ) {
+   int nk = BoxBase::n_compute;
+   const int sk = bk->compute();
+   nk = BoxBase::n_compute - nk;
+   int ns = BoxBase::n_compute;
+   const int ss = bs->compute();
+   ns = BoxBase::n_compute - ns;
+   total_k += nk;
+   total_s += ns;
+   // the constant term moved by worsen(), which closed_form() leaves out
+   const double opt = closed_form( kept.data , max ) +
+                      kept.f->get_constant_term();
+   const bool good = ( sk == Solver::kOK ) && ( ss == Solver::kOK ) &&
+                     ( std::abs( bk->get_var_value() - opt ) <= tol ) &&
+                     ( std::abs( bs->get_var_value() - opt ) <= tol );
+   ok &= good;
+   check( good , "kept tree, " + tag + ", " + what + ": status " +
+          std::to_string( sk ) + " value " +
+          std::to_string( bk->get_var_value() ) + ", from scratch " +
+          std::to_string( bs->get_var_value() ) + ", optimum " +
+          std::to_string( opt ) );
+   };
+  try {
+   solve( "first solve" );
+   for( unsigned r = 1 ; r <= 10 ; ++r ) {
+    const std::string round = "round " + std::to_string( r );
+    reload( kept , 100 + r );
+    reload( scratch , 100 + r );
+    solve( round + ", reload" );
+    for( int t = 0 ; t < 2 ; ++t ) {
+     tighten( kept );
+     tighten( scratch );
+     solve( round + ", tightened" );
+     }
+    worsen( kept );
+    worsen( scratch );
+    solve( round + ", objective no better" );
+    }
+   }
+  catch( std::exception & e ) {
+   check( false , "kept tree, " + tag + ": compute() threw " + e.what() );
+   }
+  std::cout << "  " << tag << ": nodes " << total_k << " kept / " << total_s
+            << " from scratch" << ( ok ? "  OK" : "  KO" ) << std::endl;
+  check( total_k <= 2 * total_s , "kept tree, " + tag + ": " +
+         std::to_string( total_k ) + " nodes kept, " +
+         std::to_string( total_s ) + " from scratch" );
+  destroy( kept );
+  destroy( scratch );
+  }
+ }
 
 void test_cutoff_without_incumbent()
 {
@@ -2682,6 +3449,7 @@ int main( void )
   test_closed_form ,
   test_strategies ,
   test_tree_explorer ,
+  test_pbefs_locality ,
   test_maximization ,
   test_best_estimate ,
   test_usable_partial_results ,
@@ -2695,11 +3463,15 @@ int main( void )
   test_tree_log ,
   test_inner_exception ,
   test_limits ,
+  test_node_state ,
+  test_resume ,
+  test_checkpoint ,
   test_parameters ,
   test_detach_reattach ,
   test_objective_change ,
   test_integrality_change ,
   test_incremental ,
+  test_kept_tree_growth ,
   test_compute_unlock ,
   test_parallel_no_copy ,
   test_cutoff_without_incumbent ,

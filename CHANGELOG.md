@@ -9,6 +9,46 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- the parameters `intPBeFSLocality`, `dblPBeFSLocalityGap`,
+  `intPBeFSLocalityScan` and `intPBeFSLocalityLockedScan`, the selection by
+  locality of PBeFS, by which a worker of the schemes `sequential`, `shared`
+  and `affinity` extracts, among the open nodes whose bound is within a
+  window of the best one, the one whose path from its last node has the
+  fewest Changes (off by default; when on, the window is a quarter of the
+  gap, 16 nodes are looked at in the queue of `sequential` and, as in
+  PBeFS, none in the queues under a lock, i.e., that of `shared` and the
+  pool of `affinity`, unless `intPBeFSLocalityLockedScan` is above 1), and
+  `intPBeFSTiesByDepth` [1], by which the ties of the open nodes of PBeFS go
+  to the deeper node, as in the own best-first search; the scheme
+  `affinity` of PBeFS can be named by `strPBeFSScheme`
+
+- the parameters `strCheckpointFile` and `strRestartFile` of
+  `BranchAndXSolver`: a solve stopped by a budget writes its frontier to the
+  first, a netCDF file with each open node as the `Change` of its path from
+  the root (`Change::serialize()`) and its bound, the incumbent with its
+  `Solution` and the bound of the closed region, and the next `compute()`
+  rebuilds the frontier out of the second and goes on from it, by the
+  exploration and with the workers set then; a `Change` that cannot be
+  serialized makes `compute()` throw `std::logic_error`
+
+- a solve of the explorations of `BranchAndXSolver` stopped by a budget
+  (`intMaxNodes`, `dblMaxTime`) keeps its frontier (the open nodes and, for
+  the parallel depth-first exploration, the pool, what each worker has left
+  of its subtree and the nodes whose evaluation the time budget has
+  interrupted, all hanging off the tree), the incumbent, the bound of the
+  closed region and the nodes set aside unresolved, and the next `compute()`
+  with no `Modification` in between goes on from there, by the exploration
+  and with the workers set then; the bound of a stopped parallel solve is
+  that of its frontier rather than that of the root
+
+- the parameter `intNodeState` of `BranchAndXSolver`: when not 0, the
+  `State` of each inner `RelaxationSolver` after the evaluation of a node
+  kept to be branched is saved in the node and given back by `put_State()`
+  before a child of the node is evaluated, at the node itself, whenever the
+  `RelaxationSolver` have evaluated another node since; a `State` is
+  released once no child needs it, and a node of the pool of the parallel
+  depth-first exploration carries it to the worker that claims it
+
 - the new event `eEveryNode` of `BranchAndXSolver` is called by the serial
   exploration at each node evaluated, branched, or closed when extracted, and
   `get_node_step()` gives its id, father, depth, relaxation bound, the
@@ -42,28 +82,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (and the workers) may have differently configured inner Solver
 
 - with `intReoptimize` the branch-and-bound of PBeFS keeps its tree across
-  the calls of `compute()`, by the `IncrementalBranchAndBound` of PBeFS
-  (whose pinned commit is now 1d94702), where it searched from the root at
-  each of them: a re-solve tells it, for each `Modification` that the tree
-  survives, whether the region may only shrink, only grow or both, and
-  whether the objective may only get worse, and PBeFS searches again only
-  the leaves that these changes reopen; the incumbent stays, with its value
-  computed again after a change of the `Objective`, when its solution
-  satisfies the changed `RowConstraint` (bounds included) and the
-  `Variable` made integer, and when the `Objective` of every `Block` is
-  linear or quadratic separable; each node keeps the bounds of the
-  `ColVariable` of the `OneVarConstraint` as they were when it was
-  evaluated, as a difference from those of its parent, so that a
-  restriction of the bounds of a `ColVariable` concerns only the nodes
-  whose bounds of it are not within the new ones, and a change of the
+  the calls of `compute()`, by the `IncrementalBranchAndBound` of PBeFS,
+  where it searched from the root at each of them: a re-solve tells it, for
+  each `Modification` that the tree survives, whether the region may only
+  shrink, only grow or both, and whether the objective may only get worse,
+  and PBeFS searches again only the leaves that these changes reopen; the
+  incumbent stays, with its value computed again after a change of the
+  `Objective`, when its solution satisfies the changed `RowConstraint`
+  (bounds included) and the `Variable` made integer, and when the
+  `Objective` of every `Block` is linear or quadratic separable; each node
+  keeps the bounds of the `ColVariable` of the `OneVarConstraint` as they
+  were when it was evaluated, as a difference from those of its parent, so
+  that a restriction of the bounds of a `ColVariable` concerns only the
+  nodes whose bounds of it are not within the new ones, and a change of the
   coefficients of a `LinearFunction` in the `Objective` moves the bound of
   a node by its least value over the bounds of the node (by the constant,
   for a change of the constant); `get_kept_tree_repair()` tells how many
   leaves the last re-solve kept, searched again and found not concerned;
-  with a cutoff, or with
-  `intReoptimize` at 0 (the default), it still searches from the root
+  with a cutoff, or with `intReoptimize` at 0 (the default), it still
+  searches from the root
+
+- `intReoptimize` 2: a re-solve bounds each node of the frontier of the
+  retained tree again by shifting its bound to the new data
+  (`RelaxationSolver::shifted_bound()`, with the certificates the nodes
+  keep), fences at once the nodes whose new bound cannot improve the
+  incumbent or that are proven empty, and evaluates the others at once or,
+  with the lazy protocol, when they are extracted; the nodes no
+  RelaxationSolver can bound are evaluated as with 1;
+  `get_frontier_counts()` and the summary line of the log tell how many
+  nodes of the frontier were evaluated, shifted and fenced unevaluated
 
 ### Changed
+
+- PBeFS is at the commit ba9ec30 of its main, whose ties of the open nodes
+  go to the deeper node and then to the last pushed, where they went to the
+  last pushed alone (`intPBeFSTiesByDepth` = 0), and which pushes the
+  children of a node in the reverse of the order of the branches, so that
+  the first branch is extracted first among siblings of equal key in every
+  scheme and strategy: the branches are given to PBeFS in their order,
+  where they were reversed for depth-first and `BestFSDive`
 
 - the default of `strPBeFSScheme` is `stealing`, where it was `shared`: on
   the knapsacks, whose nodes are cheap and whose moves along the tree
@@ -97,6 +154,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `kLowPrecision`)
 
 ### Fixed
+
+- the value of a feasible solution that the eager evaluation of a child
+  finds is given with the child to the branch-and-bound of PBeFS, which
+  offers it to its incumbent at once: before, the incumbent of PBeFS waited
+  for the child to be extracted, and the best-first search evaluated every
+  open node of a smaller bound first (2991 nodes rather than 1763 on a
+  generalized assignment); the scheme `sequential` with one worker now
+  evaluates the nodes of the own best-first search
+
+- the tree retained by the serial explorations no longer grows with each
+  re-solve: after a solve a subtree whose leaves are all infeasible is
+  collapsed into its root, a re-solve whose changes keep the bounds of the
+  nodes valid (a region that may only shrink, an Objective that may only
+  get worse) evaluates a node of the frontier only when it is extracted and
+  can still improve the incumbent, and a frontier to be re-evaluated whole
+  with more nodes than the last solve from scratch is discarded for a new
+  one; with a Block whose data are all replaced at each re-solve the
+  retained tree evaluated hundreds of times the nodes of a solve from
+  scratch
 
 - a re-solve out of the tree retained by the serial explorations makes
   again the undo Changes of its nodes, where it applied those made under
