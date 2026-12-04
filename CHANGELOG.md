@@ -157,6 +157,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- when maximizing, a re-solve out of the tree retained by the serial
+  explorations takes the bounds of the nodes of the frontier as still
+  valid only when the region may not grow and the objective may not
+  increase, where it took them so when the region might not shrink and the
+  objective might not increase, which, after a bound relaxed, left the
+  frontier with its old bounds and gave the optimum before the change
+
 - the value of a feasible solution that the eager evaluation of a child
   finds is given with the child to the branch-and-bound of PBeFS, which
   offers it to its incumbent at once: before, the incumbent of PBeFS waited

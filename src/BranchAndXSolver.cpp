@@ -243,11 +243,15 @@ static void collect_leaves( ExploringNode * node ,
   collect_leaves( child , sub , inf );
  }
 
-/// whether the relaxation bounds of the nodes stay valid under \p c
+/// whether the relaxation bounds of the nodes stay valid under \p c: the
+/// optimum of a node can only get worse, i.e., the region does not grow and
+/// the objective does not get better (lower when minimizing, higher when
+/// maximizing)
 static bool bounds_stay_valid( Modification::ModConcern c , bool minimizing )
 {
  return( minimizing ? Modification::lower_bound_stays_valid( c )
-                    : Modification::upper_bound_stays_valid( c ) );
+                    : ! ( Modification::may_grow_region( c ) ||
+                          ( c & Modification::eObjUp ) ) );
  }
 
 /// the time by which a solve has to end, max() if none
