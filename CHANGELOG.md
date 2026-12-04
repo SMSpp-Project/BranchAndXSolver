@@ -93,7 +93,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- PBeFS is at the commit 6ffd4fb of its main, whose ties of the open nodes
+- PBeFS is at the commit ba9ec30 of its main, whose ties of the open nodes
   go to the deeper node and then to the last pushed, where they went to the
   last pushed alone (`intPBeFSTiesByDepth` = 0), and which pushes the
   children of a node in the reverse of the order of the branches, so that
