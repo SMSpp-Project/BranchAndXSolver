@@ -2747,6 +2747,8 @@ int BranchAndXSolver::explore( OpenList & open , std::mutex & globalMutex ,
                                        : - Inf< double >() ) ) ||
           cannot_improve( childBound , f_incumbentCell->load() , minimizing ,
                           relTol , absTol ) ) ) {
+     // its bound joins those of the fenced nodes, as for a pruned child
+     record_fenced( childBound , minimizing );
      ++f_bounded_children;
      delete branches[ i ];
      branches[ i ] = nullptr;
