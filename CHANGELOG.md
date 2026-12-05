@@ -9,6 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- with `intLogVerb` >= 1, which `BranchAndXSolver` now stores, the log of
+  `compute()` ends with what the exploration has done
+  (`BranchAndXSolver::ExploreStats`): one line for the serial one, or one
+  for the serial ramp-up of the parallel depth-first one, one for each
+  worker and one with their totals, each with the nodes evaluated, the
+  iterations of their `RelaxationSolver`
+  (`get_elapsed_iterations()`), the time of the evaluations, the first
+  one apart, the jumps (nodes whose `RelaxationSolver` last evaluated a
+  node that is neither their father nor a brother), the moves of the
+  Solver between nodes with their Changes and time, and, for a worker,
+  the time to create its copy of the Block and its Solver and the time it
+  has lived; the log is as before with `intLogVerb` 0
+
 - the parameters `intPBeFSLocality`, `dblPBeFSLocalityGap`,
   `intPBeFSLocalityScan` and `intPBeFSLocalityLockedScan`, the selection by
   locality of PBeFS, by which a worker of the schemes `sequential`, `shared`

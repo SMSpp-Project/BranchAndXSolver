@@ -1921,6 +1921,87 @@ void test_tree_log( void )
  }
 
 /*--------------------------------------------------------------------------*/
+/// the statistics of the explorations on the log with intLogVerb >= 1 [see
+/// BranchAndXSolver::ExploreStats]: one line for the serial exploration,
+/// otherwise one per worker and one for all of them, whose nodes, with
+/// those of the ramp-up of the parallel depth-first exploration, are those
+/// evaluated; none with intLogVerb 0
+
+void test_worker_stats( void )
+{
+ std::cout << "statistics of the explorations on the log" << std::endl;
+ // the value of key= in line, -1 if there is none
+ const auto value = []( const std::string & line , const std::string & key ) {
+  const auto at = line.find( " " + key + "=" );
+  if( at == std::string::npos )
+   return( -1.0 );
+  return( std::stod( line.substr( at + key.size() + 2 ) ) );
+  };
+ for( int kind = 0 ; kind < 4 ; ++kind ) {
+  // serial, parallel depth-first, PBeFS by stealing, serial with no stats
+  const int K = ( kind == 1 || kind == 2 ) ? 2 : 1;
+  const std::string tag = "stats " + std::string(
+   kind == 0 ? "serial" : kind == 1 ? "parallel DFS" :
+   kind == 2 ? "PBeFS stealing" : "intLogVerb 0" );
+  auto inst = make_copyable( 7 , false , 10 );
+  auto bnx = new_bnx();
+  if( kind == 1 )
+   set_int( bnx , "intSolveMethod" , BranchAndXSolver::DFS );
+  if( kind == 2 ) {
+   set_int( bnx , "intTreeExplorer" , BranchAndXSolver::PBeFS );
+   set_str( bnx , "strPBeFSScheme" , "stealing" );
+   }
+  set_int( bnx , "intMaxThread" , K );
+  set_int( bnx , "intLogVerb" , kind == 3 ? 0 : 1 );
+  std::ostringstream log;
+  bnx->set_log( &log );
+  inst.block->register_Solver( bnx );
+  check( bnx->compute() == Solver::kOK , tag + ": solve failed" );
+  const long evaluated =
+   static_cast< BranchAndXSolver * >( bnx )->get_evaluated_nodes();
+  std::istringstream input( log.str() );
+  long serial = -1 , ramp = 0 , workers = 0 , sum = 0 , total = -1;
+  for( std::string line ; std::getline( input , line ) ; ) {
+   if( line.rfind( "[BranchAndXSolver] stats " , 0 ) != 0 )
+    continue;
+   std::cout << "  " << line << std::endl;
+   const long nodes = long( value( line , "nodes" ) );
+   check( nodes >= 0 && value( line , "iters" ) >= 0 &&
+          value( line , "moves" ) >= 0 && value( line , "changes" ) >=
+          value( line , "moves" ) , tag + ": wrong counts" );
+   if( line.find( " stats serial " ) != std::string::npos )
+    serial = nodes;
+   else if( line.find( " stats ramp_up " ) != std::string::npos )
+    ramp = nodes;
+   else if( line.find( " stats worker=" ) != std::string::npos ) {
+    ++workers;
+    sum += nodes;
+    }
+   else if( line.find( " stats workers=" ) != std::string::npos ) {
+    total = nodes;
+    check( long( value( line , "workers" ) ) == K ,
+           tag + ": wrong number of workers" );
+    }
+   }
+  if( kind == 3 )
+   check( serial < 0 && workers == 0 && total < 0 ,
+          tag + ": statistics with intLogVerb 0" );
+  else if( kind == 0 )
+   check( serial == evaluated , tag + ": " + std::to_string( serial ) +
+          " nodes, " + std::to_string( evaluated ) + " evaluated" );
+  else {
+   check( workers == K , tag + ": " + std::to_string( workers ) +
+          " worker lines" );
+   check( total == sum , tag + ": the total is not the sum" );
+   check( ramp + sum == evaluated , tag + ": " + std::to_string( ramp ) +
+          " + " + std::to_string( sum ) + " nodes, " +
+          std::to_string( evaluated ) + " evaluated" );
+   }
+  destroy( inst );
+  }
+ }
+
+/*--------------------------------------------------------------------------*/
 /// a node budget and a time budget that stop the enumeration
 
 void test_bad_certificates()
@@ -3482,6 +3563,7 @@ int main( void )
   test_heuristics_only ,
   test_leaf_bound ,
   test_tree_log ,
+  test_worker_stats ,
   test_inner_exception ,
   test_limits ,
   test_node_state ,

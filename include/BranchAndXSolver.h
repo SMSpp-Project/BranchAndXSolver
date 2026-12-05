@@ -491,7 +491,7 @@ class BranchAndXSolver : public Solver {
                       bestSolution( nullptr ) ,
                       solveType( BestFS ) , maxThreadForSolvers( 1 ) ,
                       boundingProtocol( Eager ) ,
-                      maxThread( 0 ) , reoptimize( 0 ) ,
+                      maxThread( 0 ) , logVerb( 0 ) , reoptimize( 0 ) ,
                       maxNodes( INT_MAX ) , treeExplorer( OwnExplorer ) ,
                       f_incumbentCell( nullptr ) , f_lfaCell( nullptr ) ,
                       f_treeRoot( nullptr ) ,
@@ -679,7 +679,15 @@ class BranchAndXSolver : public Solver {
   * parallel tree exploration [see ParallelDFSSolve(); <= 1 = serial; the
   * base Solver classes do not store it, so it is stored here]. The inherited
   * dblMaxTime / dblRelAcc / dblAbsAcc respectively bound the total solve time
-  * and set the optimality tolerances of the pruning. */
+  * and set the optimality tolerances of the pruning.
+  *
+  * The inherited intLogVerb [0], stored here too, adds to the log [see
+  * set_log()], which has the line of each evaluated node and the summary of
+  * each compute() whatever it is: with >= 1, at the end of each compute()
+  * one line for the serial exploration, or, for a parallel one, a line for
+  * its serial ramp-up (if any), one for each worker and one with their
+  * totals [see ExploreStats], so that what a node costs to a worker can be
+  * compared with what it costs to the serial exploration. */
 
  void set_par( idx_type par , int value ) override {
   switch( par ) {
@@ -750,6 +758,9 @@ class BranchAndXSolver : public Solver {
     pbefsIncremental = ( value != 0 );
     if( ! pbefsIncremental )
      f_pbefsTree.reset();
+    break;
+   case( intLogVerb ):
+    logVerb = value;
     break;
    default:
     Solver::set_par( par , value );
@@ -1097,6 +1108,66 @@ class BranchAndXSolver : public Solver {
   }
 
 /*--------------------------------------------------------------------------*/
+ /// what an exploration, or one of its workers, has done, for the log
+ /** Gathered only when the log is set and intLogVerb >= 1, and written at
+  * the end of compute(). A node is counted at each of its evaluations,
+  * with the iterations of the RelaxationSolver computed for it [see
+  * ThinComputeInterface::get_elapsed_iterations()], so that a Solver that
+  * counts none adds 0; it is a jump when the node evaluated last by the
+  * same Solver set is neither its father nor a brother, i.e., when the
+  * RelaxationSolver start from the state of a node far from it. A move is
+  * a repositioning of the Solver along a path of the tree, of which the
+  * Changes are counted: in PBeFS one before each evaluation, in the
+  * other explorations the claim of a subtree by a worker, its release and
+  * the moves of the serial exploration to the node extracted from the open
+  * set, the step from a father to the child evaluated right after it and
+  * back being part of the evaluation. setup is the time to create the copy
+  * of the Block of the worker and its Solver [see createWorkerSolvers()],
+  * wall the time the worker has lived; the time neither in evaluations
+  * nor in moves is spent waiting for work or by the explorer. The first
+  * evaluation is also given apart, since the inner Solver of a worker may
+  * treat their first compute() as that of a root. */
+
+ struct ExploreStats {
+  double setup = 0;       ///< the time to create the Solver set
+  long nodes = 0;         ///< the evaluations of nodes
+  long iters = 0;         ///< the iterations of their RelaxationSolver
+  long jumps = 0;         ///< the nodes evaluated after a far one
+  double eval = 0;        ///< the time of the evaluations
+  long moves = 0;         ///< the moves of the Solver
+  long changes = 0;       ///< the Changes applied by them
+  double move = 0;        ///< the time of the moves
+  double wall = 0;        ///< the time the worker has lived
+  double firstEval = 0;   ///< the time of the first evaluation
+  long firstIters = 0;    ///< ... and its iterations
+  const void * last = nullptr;        ///< the node evaluated last
+  const void * lastFather = nullptr;  ///< ... and its father
+
+  /// an evaluation of \p node, son of \p father (nullptr at the root),
+  /// which took \p time with \p it iterations
+  void evaluated( const void * node , const void * father , double time ,
+                  long it ) {
+   if( ! nodes++ ) {
+    firstEval = time;
+    firstIters = it;
+    }
+   iters += it;
+   eval += time;
+   if( father && ( last != father ) && ( lastFather != father ) )
+    ++jumps;
+   last = node;
+   lastFather = father;
+   }
+
+  /// a move applying \p ch Changes, which took \p time
+  void moved( std::size_t ch , double time ) {
+   ++moves;
+   changes += long( ch );
+   move += time;
+   }
+  };
+
+/*--------------------------------------------------------------------------*/
  /// what the last compute() did of the tree kept by PBeFS [see PBeFSSolve()]
 
  struct KeptTreeRepair {
@@ -1276,6 +1347,7 @@ class BranchAndXSolver : public Solver {
    case( intPBeFSLocalityLockedScan ):   return( pbefsLocalityLockedScan );
    case( intPBeFSTiesByDepth ):          return( pbefsTiesByDepth ? 1 : 0 );
    case( intPBeFSIncremental ):          return( pbefsIncremental ? 1 : 0 );
+   case( intLogVerb ):                   return( logVerb );
    }
   return( Solver::get_int_par( par ) );
   }
@@ -1614,7 +1686,8 @@ class BranchAndXSolver : public Solver {
   * they identify what they change by its AbstractPath relative to the
   * Block. The copies and their Solver are owned, and they live until
   * dropWorkerSolvers(), as they do not receive the Modification of
-  * f_Block. */
+  * f_Block. With f_stats the time to create each set is its
+  * ExploreStats::setup. */
 
  void createWorkerSolvers( Index K ) {
   if( ! ( configurationRS && f_Block ) )
@@ -1628,6 +1701,7 @@ class BranchAndXSolver : public Solver {
   v_workerSolvers[ 0 ].heuristic = f_HeuristicSolvers;
   for( Index w = 1 ; w < K ; ++w ) {
    auto & ws = v_workerSolvers[ w ];
+   const auto born = std::chrono::steady_clock::now();
    ws.block = copy_of_Block();
    // the BlockSolverConfig of the worker, if it has one of its own [see
    // vstrWorkerBlockSolverConfigurationFile]
@@ -1653,14 +1727,23 @@ class BranchAndXSolver : public Solver {
             "createWorkerSolvers: the BlockSolverConfig must only "
             "describe :ChangeSolver" ) );
     }
+   if( f_stats )
+    ws.stats.setup = std::chrono::duration< double >(
+                    std::chrono::steady_clock::now() - born ).count();
    }
   }
 
 /*--------------------------------------------------------------------------*/
  /// delete the per-worker Solver sets, and the copies of the Block
- /** The Solver of the first worker are those of f_Block, and they stay. */
+ /** The Solver of the first worker are those of f_Block, and they stay;
+  * what the workers have done stays in v_workerStats. */
 
  void dropWorkerSolvers( void ) {
+  if( ! v_workerSolvers.empty() ) {
+   v_workerStats.clear();
+   for( const auto & ws : v_workerSolvers )
+    v_workerStats.push_back( ws.stats );
+   }
   for( auto & ws : v_workerSolvers )
    if( ws.block ) {
     ws.block->unregister_Solvers( true );
@@ -1879,7 +1962,9 @@ class BranchAndXSolver : public Solver {
   * itself, not evaluated, if the stop comes before or during its
   * evaluation, otherwise \p currentNode, evaluated, with what is left of
   * the child being explored and the branches not explored yet, not
-  * evaluated; nullptr if nothing is left. */
+  * evaluated; nullptr if nothing is left. \p st, if any, gets the
+  * evaluations of the worker, \p father being that of \p currentNode
+  * [see ExploreStats]. */
 
  int workerDFS( Node * currentNode , std::list< ChangeSolver * > & solvers ,
                 std::vector< std::pair< RelaxationSolver * ,
@@ -1889,7 +1974,8 @@ class BranchAndXSolver : public Solver {
                 bool minimizing , std::mutex & incumbentMutex ,
                 std::atomic< int > & nodeBdg ,
                 std::chrono::steady_clock::time_point deadline ,
-                int & nameCounter , ExploringNode * & frag );
+                int & nameCounter , ExploringNode * & frag ,
+                ExploreStats * st = nullptr , const Node * father = nullptr );
 
 /*--------------------------------------------------------------------------*/
  /// solve the tree with the exploration strategy that is set
@@ -2019,6 +2105,8 @@ class BranchAndXSolver : public Solver {
 
  int maxThread;               ///< workers of the parallel tree exploration
 
+ int logVerb;                 ///< the verbosity of the log (see intLogVerb)
+
  int reoptimize;              ///< retain the tree to reoptimize (see
                               ///< intReoptimize / treeSolve())
 
@@ -2100,6 +2188,21 @@ class BranchAndXSolver : public Solver {
  /// get_frontier_counts()]
  FrontierCounts f_frontier_counts;
 
+ /// whether the current compute() gathers ExploreStats [see intLogVerb]
+ bool f_stats = false;
+
+ /// what the serial exploration, or the ramp-up of the parallel
+ /// depth-first one, of the current compute() has done
+ ExploreStats f_serialStats;
+
+ /// the time of the ramp-up of the parallel depth-first exploration, < 0
+ /// if the current compute() has none
+ double f_rampTime = -1;
+
+ /// what the workers of the current compute() have done, kept when their
+ /// Solver sets go [see dropWorkerSolvers()]
+ std::vector< ExploreStats > v_workerStats;
+
  /// the node evaluations of the last serial solve from scratch, against
  /// which a retained frontier to re-evaluate is weighed [see treeSolve()]
  long f_scratchNodes = 0;
@@ -2176,6 +2279,7 @@ class BranchAndXSolver : public Solver {
   std::vector< std::pair< RelaxationSolver * , Solver * > > relaxation;
   std::vector< std::pair< ChangeSolver * , Solver * > > heuristic;
   Block * block = nullptr;           ///< the copy of f_Block, owned
+  ExploreStats stats;                ///< what the worker has done
   };
 
  /// the per-worker Solver sets [see createWorkerSolvers()]
