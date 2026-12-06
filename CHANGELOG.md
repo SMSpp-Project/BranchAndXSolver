@@ -129,6 +129,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `intMaxThread` follows the convention of `ThinComputeInterface`: 1, the
+  default, is the serial exploration, k > 1 the parallel one with k workers,
+  as before, and 0 the parallel one with a worker per core, where it was
+  serial
+
 - PBeFS is at the commit ba9ec30 of its main, whose ties of the open nodes
   go to the deeper node and then to the last pushed, where they went to the
   last pushed alone (`intPBeFSTiesByDepth` = 0), and which pushes the

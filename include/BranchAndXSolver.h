@@ -491,7 +491,7 @@ class BranchAndXSolver : public Solver {
                       bestSolution( nullptr ) ,
                       solveType( BestFS ) , maxThreadForSolvers( 1 ) ,
                       boundingProtocol( Eager ) ,
-                      maxThread( 0 ) , logVerb( 0 ) , reoptimize( 0 ) ,
+                      maxThread( 1 ) , logVerb( 0 ) , reoptimize( 0 ) ,
                       maxNodes( INT_MAX ) , treeExplorer( OwnExplorer ) ,
                       f_incumbentCell( nullptr ) , f_lfaCell( nullptr ) ,
                       f_treeRoot( nullptr ) ,
@@ -587,7 +587,7 @@ class BranchAndXSolver : public Solver {
   * - intTreeExplorer [OwnExplorer]: who explores the tree (see
   *   TreeExplorer): the explorations of this class, or the branch-and-bound
   *   of PBeFS [see PBeFSSolve()] by the scheme that strPBeFSScheme names,
-  *   on max( intMaxThread , 1 ) workers; the strategy, the bounding
+  *   on max_thread( intMaxThread ) workers; the strategy, the bounding
   *   protocol, the tolerances and the budgets are the same, and the tree
   *   is kept across compute() calls only with intPBeFSIncremental.
   *
@@ -675,9 +675,10 @@ class BranchAndXSolver : public Solver {
   *   default since, on sequences of small Modification of a knapsack, the
   *   re-solves evaluate more nodes than solves from scratch.
   *
-  * The inherited intMaxThread [0] sets the number of workers of the
-  * parallel tree exploration [see ParallelDFSSolve(); <= 1 = serial; the
-  * base Solver classes do not store it, so it is stored here]. The inherited
+  * The inherited intMaxThread [1] sets the number of workers of the
+  * parallel tree exploration [see ParallelDFSSolve(); 1 = serial, 0 = one
+  * per core, see ThinComputeInterface::max_thread(); the base Solver
+  * classes do not store it, so it is stored here]. The inherited
   * dblMaxTime / dblRelAcc / dblAbsAcc respectively bound the total solve time
   * and set the optimality tolerances of the pruning.
   *
@@ -1811,9 +1812,10 @@ class BranchAndXSolver : public Solver {
 /*--------------------------------------------------------------------------*/
  /// parallel depth-first exploration with \p K workers
  /** Parallel depth-first exploration, used when intSolveMethod is DFS and
-  * the inherited intMaxThread parameter is > 1: a serial ramp-up expands
-  * the tree breadth-first, the open nodes being taken in the order of their
-  * discovery (FIFO), until enough open subtrees exist, then \p K workers,
+  * the inherited intMaxThread parameter allows more than one thread: a
+  * serial ramp-up expands the tree breadth-first, the open nodes being
+  * taken in the order of their discovery (FIFO), until enough open subtrees
+  * exist, then \p K workers,
   * each driving its own private set of inner Solver
   * [see createWorkerSolvers()], repeatedly claim the OLDEST open subtree
   * (preserving the sequential search order, which is what keeps parallel

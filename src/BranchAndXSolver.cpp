@@ -2210,7 +2210,7 @@ int BranchAndXSolver::compute( bool changedvars )
  // the tree is retained by any serial exploration, but not by the parallel
  // depth-first one, whose worker forest is not kept [see ParallelDFSSolve()]
  const bool parallelDFS = ( solveType == DFS ) &&
-                          ( get_int_par( intMaxThread ) > 1 );
+                          ( max_thread( get_int_par( intMaxThread ) ) > 1 );
  // the branch-and-bound of PBeFS, which keeps a tree of its own only with
  // intPBeFSIncremental [see PBeFSSolve()]
  const bool astar = ( treeExplorer != OwnExplorer );
@@ -2284,11 +2284,12 @@ int BranchAndXSolver::compute( bool changedvars )
     } stateGuard{ f_state };
    if( astar )
     stateGuard.result = PBeFSSolve( globalMutex ,
-				    get_int_par( intMaxThread ) );
+				    max_thread( get_int_par( intMaxThread ) ) );
    else
     stateGuard.result =
       parallelDFS ? ParallelDFSSolve( globalMutex ,
-				      get_int_par( intMaxThread ) , resume )
+				      max_thread( get_int_par( intMaxThread ) ) ,
+				      resume )
 		  : treeSolve( globalMutex , resume );
    }
 
