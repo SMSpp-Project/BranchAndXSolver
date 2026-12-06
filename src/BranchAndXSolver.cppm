@@ -44,7 +44,9 @@ export namespace SMSpp_di_unipi_it {
  using SMSpp_di_unipi_it::DFSNode;
  using SMSpp_di_unipi_it::ExploringNode;
  using SMSpp_di_unipi_it::Node;
+ using SMSpp_di_unipi_it::NodeStates;
  using SMSpp_di_unipi_it::OpenList;
+ using SMSpp_di_unipi_it::branch_estimator;
 }
 
 /*--------------------------------------------------------------------------*/
