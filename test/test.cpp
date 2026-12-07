@@ -2435,9 +2435,9 @@ void test_resume( void )
           ( r.K > 1 ? " K=" + std::to_string( r.K ) : "" ) );
   };
  using BXS = BranchAndXSolver;
- const Run serialBest{ BXS::BestFS , BXS::Eager , 0 };
- const Run serialLazy{ BXS::BestFS , BXS::Lazy , 0 };
- const Run serialDFS{ BXS::DFS , BXS::Eager , 0 };
+ const Run serialBest{ BXS::BestFS , BXS::Eager , 1 };
+ const Run serialLazy{ BXS::BestFS , BXS::Lazy , 1 };
+ const Run serialDFS{ BXS::DFS , BXS::Eager , 1 };
  const Run par4{ BXS::DFS , BXS::Eager , 4 };
  const Run par2{ BXS::DFS , BXS::Eager , 2 };
  // the solve from scratch, the solve stopped after a third of its nodes
@@ -2578,7 +2578,7 @@ void test_checkpoint( void )
   };
  const Run par4{ BranchAndXSolver::DFS , 4 };
  const Run par2{ BranchAndXSolver::DFS , 2 };
- const Run best{ BranchAndXSolver::BestFS , 0 };
+ const Run best{ BranchAndXSolver::BestFS , 1 };
 
  const auto chain = [ & ]( const Run & first , const Run & then , bool max ,
                            int states ) {

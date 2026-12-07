@@ -175,6 +175,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- the serial runs of the tests of the checkpoint and of the resume give
+  `intMaxThread` 1, which is the serial exploration since 0 means a worker
+  per core: with 0 they ran in parallel, and the count of the nodes of a
+  resumed DFS, which the test checks to be the one from scratch, was off
+  by one on a machine with more cores
 - when maximizing, a re-solve out of the tree retained by the serial
   explorations takes the bounds of the nodes of the frontier as still
   valid only when the region may not grow and the objective may not
