@@ -129,6 +129,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- PBeFS is at the commit fffa2f3 of its main, the one that PlanningBlock
+  pins, whose search is the same for BranchAndXSolver
+
 - `intMaxThread` follows the convention of `ThinComputeInterface`: 1, the
   default, is the serial exploration, k > 1 the parallel one with k workers,
   as before, and 0 the parallel one with a worker per core, where it was
