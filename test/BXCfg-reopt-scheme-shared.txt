@@ -1,13 +1,12 @@
 # - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
-# - - - - - - - - - -  BXCfg-reopt-pbefs-sequential.txt   - - - - - - - - - -
+# - - - - - - - - - - - BXCfg-reopt-scheme-shared.txt - - - - - - - - - - - -
 #
-# The ComputeConfig of BXCfg-reopt-pbefs.txt with the sequential scheme of
-# PBeFS.
+# The ComputeConfig of BXCfg-reopt-scheme.txt with the shared scheme.
 #
 # - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 # - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 
-*BXCfg-reopt-pbefs.txt +
+*BXCfg-reopt-scheme.txt +
 
 1  # f_diff == 1 ==> only the entries below are changed
 
@@ -24,7 +23,7 @@
 1  # number of string parameters
 
 # now all the string parameters
-strPBeFSScheme sequential
+strBnXScheme shared
 
 0  # number of vector-of-int parameters
 
@@ -45,5 +44,5 @@ strPBeFSScheme sequential
 *  # [none]
 
 # - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
-# - - - - - - - - -  END BXCfg-reopt-pbefs-sequential.txt   - - - - - - - - -
+# - - - - - - - - - - END BXCfg-reopt-scheme-shared.txt - - - - - - - - - - -
 # - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -

@@ -1,32 +1,29 @@
 # - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
-# - - - - - - - - - - - - -  BXCfg-reopt-pbefs.txt  - - - - - - - - - - - - -
+# - - - - - - - - - - BXCfg-reopt-scheme-sequential.txt - - - - - - - - - - -
 #
-# The ComputeConfig of BXCfg-reopt.txt whose tree is explored by the
-# branch-and-bound of PBeFS, by its default scheme (stealing), on one worker,
-# and kept by it across the calls of compute() [see intPBeFSIncremental].
+# The ComputeConfig of BXCfg-reopt-scheme.txt with the sequential scheme.
 #
 # - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 # - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 
-*BXCfg-reopt.txt +
+*BXCfg-reopt-scheme.txt +
 
 1  # f_diff == 1 ==> only the entries below are changed
 
-2  # number of integer parameters
+0  # number of integer parameters
 
 # now all the integer parameters
-intTreeExplorer     1  # PBeFS [see TreeExplorer]
-intPBeFSIncremental 1  # PBeFS keeps its tree
+# [none]
 
 0  # number of double parameters
 
 # now all the double parameters
 # [none]
 
-0  # number of string parameters
+1  # number of string parameters
 
 # now all the string parameters
-# [none]
+strBnXScheme sequential
 
 0  # number of vector-of-int parameters
 
@@ -47,5 +44,5 @@ intPBeFSIncremental 1  # PBeFS keeps its tree
 *  # [none]
 
 # - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
-# - - - - - - - - - - - -  END BXCfg-reopt-pbefs.txt  - - - - - - - - - - - -
+# - - - - - - - - - END BXCfg-reopt-scheme-sequential.txt - - - - - - - - - -
 # - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -

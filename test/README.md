@@ -73,14 +73,14 @@ The cases are:
   results must let the exploration reach the optimum, and an unchanged
   repeat solve must reuse the completed result;
 - the same strategies and protocols, in both senses, with the tree explored
-  by the branch-and-bound of PBeFS (`intTreeExplorer`), and a node
+  by the branch-and-bound of the schemes (`intTreeExplorer`), and a node
   budget stopping it;
-- the scheme `sequential` of PBeFS with one worker against the own
+- the scheme `sequential` with one worker against the own
   best-first search, in both senses, under both bounding protocols, with and
   without the heuristic: both have to evaluate the same number of nodes;
-  and the selection by locality of PBeFS (`intPBeFSLocality`) by the
+  and the selection by locality (`intBnXLocality`) by the
   schemes `sequential`, `shared` and `affinity`, the queues under a lock
-  included (`intPBeFSLocalityLockedScan`), with the ties of the open nodes
+  included (`intBnXLocalityLockedScan`), with the ties of the open nodes
   by the depth or by the push alone, which has to give the optimum;
 - the rounding heuristic, whose incumbent is the solution written back;
 - an empty box and a box with no integer point (whose relaxation is not
@@ -126,9 +126,9 @@ The cases are:
 - sequences of `Modification` of the bounds (tightened, relaxed, or either
   way) and of the `Objective` (no better, or either way), alone and mixed,
   re-solved out of the tree kept by the own serial exploration and by the
-  branch-and-bound of PBeFS (`intPBeFSIncremental`, `test_incremental`),
+  branch-and-bound of the schemes (`intBnXIncremental`, `test_incremental`),
   each value compared with that of a solve from scratch, and the nodes of
-  either printed; with `intPBeFSIncremental` at 0, PBeFS keeps no tree.
+  either printed; with `intBnXIncremental` at 0, the scheme keeps no tree.
 
 ### Partial results and branching
 
@@ -200,11 +200,11 @@ The additional configurations, read from this directory, are:
 | [InnerBSCfg-near-bound.txt](InnerBSCfg-near-bound.txt) | Closing within tolerance must retain the computed bound. |
 | [InnerBSCfg-parallel-partial.txt](InnerBSCfg-parallel-partial.txt) | Bound-only results retain their bounds and the first unresolved status. |
 | [InnerBSCfg-partial.txt](InnerBSCfg-partial.txt) | Return-code boundaries, missing bounds or solutions, sufficiently advanced results, and resumption. |
-| [InnerBSCfg-throw.txt](InnerBSCfg-throw.txt) | An inner Solver that throws, at the root or deeper, serially, in the re-seeding of a retained tree and in PBeFS, must leave none of the Changes of the nodes on the `Block`, and the next solve must find the optimum. |
+| [InnerBSCfg-throw.txt](InnerBSCfg-throw.txt) | An inner Solver that throws, at the root or deeper, serially, in the re-seeding of a retained tree and in the schemes, must leave none of the Changes of the nodes on the `Block`, and the next solve must find the optimum. |
 | [InnerBSCfg-slow.txt](InnerBSCfg-slow.txt) | A relaxation of 2 milliseconds a node, stopped by its own time limit, whose evaluation the time budget of a solve interrupts: the node stays in the frontier that the next solve resumes. |
 | [InnerBSCfg-time-probe.txt](InnerBSCfg-time-probe.txt) | Propagated time limits, restoration of the original limit, and no stale result extraction after an expired budget. |
 | [BXCfg.txt](BXCfg.txt) | The `ComputeConfig` of the solves from scratch of `test_incremental`. |
-| [BXCfg-reopt.txt](BXCfg-reopt.txt), [BXCfg-reopt-pbefs.txt](BXCfg-reopt-pbefs.txt), [BXCfg-reopt-pbefs-sequential.txt](BXCfg-reopt-pbefs-sequential.txt), [BXCfg-reopt-pbefs-shared.txt](BXCfg-reopt-pbefs-shared.txt), [BXCfg-reopt-pbefs-lazy.txt](BXCfg-reopt-pbefs-lazy.txt) | The kept trees of `test_incremental`: the own serial exploration, and PBeFS by the schemes stealing, sequential and shared, and lazily. |
+| [BXCfg-reopt.txt](BXCfg-reopt.txt), [BXCfg-reopt-scheme.txt](BXCfg-reopt-scheme.txt), [BXCfg-reopt-scheme-sequential.txt](BXCfg-reopt-scheme-sequential.txt), [BXCfg-reopt-scheme-shared.txt](BXCfg-reopt-scheme-shared.txt), [BXCfg-reopt-scheme-lazy.txt](BXCfg-reopt-scheme-lazy.txt) | The kept trees of `test_incremental`: the own serial exploration, and the schemes stealing, sequential and shared, and lazily. |
 
 ## Parallelism covered
 

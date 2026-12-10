@@ -257,7 +257,7 @@ namespace SMSpp_di_unipi_it
  * for reoptimization stays [see intReoptimize]. The frontier can also be
  * written to a file [see strCheckpointFile], out of which another
  * BranchAndXSolver on the same Block goes on [see strRestartFile]. The
- * branch-and-bound of PBeFS keeps no frontier [see intTreeExplorer].
+ * scheme explorer keeps no frontier [see intTreeExplorer].
  *
  * \par Tightening.
  * Any tightening of the relaxation (preprocessing, reduced-cost fixing,
@@ -337,8 +337,8 @@ class BranchAndXSolver : public Solver {
    * ParallelDFSSolve()] retains nothing for reoptimization, and solves from
    * scratch after any change; the frontier of a solve stopped by a budget
    * is another matter (see "Stopping and resuming" in the class
-   * description). The branch-and-bound of PBeFS [see intTreeExplorer]
-   * keeps a tree of its own only with intPBeFSIncremental.
+   * description). The scheme explorer [see intTreeExplorer]
+   * keeps a tree of its own only with intBnXIncremental.
    *
    * With 1 every node of the frontier is evaluated again under the new
    * data, unless the bounds of the nodes stay valid under it, when they
@@ -375,31 +375,31 @@ class BranchAndXSolver : public Solver {
    * of memory. */
   intMaxNodes ,                     ///< max number of nodes to explore
   intTreeExplorer ,                 ///< who explores the tree
-  intPBeFSSpawnDepth ,              ///< the spawn depth of PBeFS
-  intPBeFSBudget ,                  ///< the spawn budget of PBeFS
-  intPBeFSSplitShared ,             ///< the SelfSplit of PBeFS shares
-  intPBeFSRaceNodes ,               ///< the nodes of a racer of PBeFS
+  intBnXSpawnDepth ,                ///< the spawn depth of the schemes
+  intBnXBudget ,                    ///< the spawn budget of the schemes
+  intBnXSplitShared ,               ///< the scheme selfsplit shares
+  intBnXRaceNodes ,                 ///< the nodes of a racer
   intNodeState ,                    ///< warm start each node from the
                                     ///< State of its father
-  intPBeFSLocality ,                ///< the selection by locality of PBeFS
-  intPBeFSLocalityScan ,            ///< the nodes it looks at
-  intPBeFSLocalityLockedScan ,      ///< ... in a queue under a lock
-  intPBeFSTiesByDepth ,             ///< the ties of PBeFS by the depth
-  intPBeFSIncremental ,             ///< PBeFS keeps its tree
+  intBnXLocality ,                  ///< the selection by locality
+  intBnXLocalityScan ,              ///< the nodes it looks at
+  intBnXLocalityLockedScan ,        ///< ... in a queue under a lock
+  intBnXTiesByDepth ,               ///< the ties of the schemes by the depth
+  intBnXIncremental ,               ///< the scheme keeps its tree
   intLastBXSPar                     ///< first allowed new int parameter
   };
 
  /// public enum for the double algorithmic parameters
 
  enum dbl_par_type_BXS {
-  dblPBeFSLocalityGap = dblLastAlgPar ,  ///< the window of the locality
+  dblBnXLocalityGap = dblLastAlgPar ,    ///< the window of the locality
   dblLastBXSPar                     ///< first allowed new double parameter
   };
 
  /// public enum for the vector-of-int algorithmic parameters
 
  enum vint_par_type_BXS {
-  vintPBeFSRace = vintLastAlgPar ,  ///< the racers of PBeFS
+  vintBnXRace = vintLastAlgPar ,    ///< the racers of the schemes
   vintLastBXSPar                    ///< first allowed new vint parameter
   };
 
@@ -408,7 +408,7 @@ class BranchAndXSolver : public Solver {
  enum str_par_type_BXS {
   /// name of the BlockSolverConfig file providing the inner Solver
   strNameOfBlockSolverConfigurationFile = strLastAlgPar ,
-  strPBeFSScheme ,                 ///< the scheme of PBeFS
+  strBnXScheme ,                   ///< the scheme that explores the tree
   strCheckpointFile ,              ///< where a stopped solve writes its
                                    ///< frontier
   strRestartFile ,                 ///< the frontier a solve starts from
@@ -435,7 +435,7 @@ class BranchAndXSolver : public Solver {
 
  enum TreeExplorer {
   OwnExplorer = 0 ,                 ///< the explorations of this class
-  PBeFS = 1                         ///< the branch-and-bound of PBeFS
+  SchemeExplorer = 1                ///< the parallel branch-and-bound schemes
   };
 
 /*--------------------------------------------------------------------------*/
@@ -586,28 +586,28 @@ class BranchAndXSolver : public Solver {
   *
   * - intTreeExplorer [OwnExplorer]: who explores the tree (see
   *   TreeExplorer): the explorations of this class, or the branch-and-bound
-  *   of PBeFS [see PBeFSSolve()] by the scheme that strPBeFSScheme names,
+  *   [see SchemeSolve()] of the scheme that strBnXScheme names,
   *   on max_thread( intMaxThread ) workers; the strategy, the bounding
   *   protocol, the tolerances and the budgets are the same, and the tree
-  *   is kept across compute() calls only with intPBeFSIncremental.
+  *   is kept across compute() calls only with intBnXIncremental.
   *
-  * - intPBeFSSpawnDepth [0]: the spawn depth of the schemes of PBeFS that
-  *   make tasks of the nodes above a depth (depthbounded) or at a depth
-  *   (ordered); a binary tree has at most \f$ 2^d \f$ nodes of depth
-  *   \f$ d \f$, so that it has to grow with the workers; <= 0 means the
-  *   default of PBeFS.
+  * - intBnXSpawnDepth [0]: the spawn depth of the schemes that make tasks
+  *   of the nodes above a depth (depthbounded) or at a depth (ordered); a
+  *   binary tree has at most \f$ 2^d \f$ nodes of depth \f$ d \f$, so
+  *   that it has to grow with the workers; <= 0 means the default of the
+  *   scheme.
   *
-  * - intPBeFSBudget [0]: the backtracks of a worker of the scheme budget of
-  *   PBeFS after which the children left on its stack become tasks; <= 0
-  *   means the default of PBeFS.
+  * - intBnXBudget [0]: the backtracks of a worker of the scheme budget
+  *   after which the children left on its stack become tasks; <= 0 means
+  *   the default of the scheme.
   *
-  * - intPBeFSSplitShared [0]: if not 0, the workers of the scheme selfsplit
-  *   of PBeFS share their incumbent, which prunes more but makes the nodes
-  *   evaluated depend on the timing; with 0 each worker prunes only by its
-  *   own incumbent, and the nodes evaluated depend only on the workers.
+  * - intBnXSplitShared [0]: if not 0, the workers of the scheme selfsplit
+  *   share their incumbent, which prunes more but makes the nodes evaluated
+  *   depend on the timing; with 0 each worker prunes only by its own
+  *   incumbent, and the nodes evaluated depend only on the workers.
   *
-  * - intPBeFSRaceNodes [0]: the nodes that each racer of PBeFS evaluates at
-  *   most [see vintPBeFSRace]; <= 0 means the default of PBeFS.
+  * - intBnXRaceNodes [0]: the nodes that each racer evaluates at most
+  *   [see vintBnXRace]; <= 0 means the default of the schemes.
   *
   * - intNodeState [0]: if not 0, after the evaluation of a node \f$ \nu \f$
   *   that is kept to be branched the State of each inner RelaxationSolver
@@ -634,46 +634,47 @@ class BranchAndXSolver : public Solver {
   *   which the worker claiming it gives to its own RelaxationSolver before
   *   each child of the node; within the depth-first recursion of a worker
   *   the RelaxationSolver always come from the father, and nothing is
-  *   saved. The States are not used by the branch-and-bound of PBeFS [see
+  *   saved. The States are not used by the scheme explorer [see
   *   intTreeExplorer], and those of a tree retained for reoptimization are
   *   dropped when the data change. A RelaxationSolver that gives no State
   *   (nullptr) is given none, and a State that it refuses (by throwing) is
   *   ignored: whatever the RelaxationSolver does with it, a State changes
   *   only the speed of the evaluation, never the validity of the bounds.
   *
-  * - intPBeFSLocality [0]: if 1, the selection by locality of PBeFS, in
+  * - intBnXLocality [0]: if 1, the selection by locality of the schemes, in
   *   the best-first searches and in the extractions of BestFSDive of the
   *   schemes sequential, shared and affinity: a worker extracts, among the
   *   open nodes whose bound is within a window of the best one [see
-  *   dblPBeFSLocalityGap], the one whose path from the node it evaluated
+  *   dblBnXLocalityGap], the one whose path from the node it evaluated
   *   last has the fewest Changes; with 0 the selection is by the bound
   *   alone. Any other value throws std::invalid_argument.
   *
-  * - intPBeFSLocalityScan [16]: the most open nodes, taken in the order of
+  * - intBnXLocalityScan [16]: the most open nodes, taken in the order of
   *   the selection, that the selection by locality looks at in the queue
   *   of the scheme sequential (a local queue of the scheme affinity is
   *   looked at whole within the window); <= 0 means 1.
   *
-  * - intPBeFSLocalityLockedScan [1]: the same in a queue under a lock (that
+  * - intBnXLocalityLockedScan [1]: the same in a queue under a lock (that
   *   of the scheme shared, the pool of the scheme affinity), where only a
   *   worker that finds the lock free looks at more than one node; with 1,
-  *   the default of PBeFS, the selection by locality does not look in
-  *   these queues, whose nodes go by the bound alone; <= 0 means 1.
+  *   the default of the schemes, the selection by locality does not look
+  *   in these queues, whose nodes go by the bound alone; <= 0 means 1.
   *
-  * - intPBeFSTiesByDepth [1]: if not 0, the ties of the order of the open
-  *   nodes of PBeFS go to the deeper node and then to the last pushed, so
-  *   that the scheme sequential with one worker evaluates the nodes of the
-  *   best-first search of this class; with 0 they go to the last pushed
-  *   alone. Breadth-first takes the first pushed whatever this value.
+  * - intBnXTiesByDepth [1]: if not 0, the ties of the order of the open
+  *   nodes of the schemes go to the deeper node and then to the last
+  *   pushed, so that the scheme sequential with one worker evaluates the
+  *   nodes of the best-first search of this class; with 0 they go to the
+  *   last pushed alone. Breadth-first takes the first pushed whatever
+  *   this value.
   *
-  * - intPBeFSIncremental [0]: if not 0, the branch-and-bound of PBeFS
-  *   keeps its tree across the calls of compute(), by the
-  *   IncrementalBranchAndBound of PBeFS, and a re-solve searches again
-  *   only the leaves that the Modification since the last solve reopen
-  *   [see PBeFSSolve() and get_kept_tree_repair()]; with a cutoff [see
-  *   dblUpCutOff] every solve is from the root all the same. It is off by
-  *   default since, on sequences of small Modification of a knapsack, the
-  *   re-solves evaluate more nodes than solves from scratch.
+  * - intBnXIncremental [0]: if not 0, the scheme explorer keeps its tree
+  *   across the calls of compute(), by an incremental branch-and-bound,
+  *   and a re-solve searches again only the leaves that the Modification
+  *   since the last solve reopen [see SchemeSolve() and
+  *   get_kept_tree_repair()]; with a cutoff [see dblUpCutOff] every solve
+  *   is from the root all the same. It is off by default since, on
+  *   sequences of small Modification of a knapsack, the re-solves evaluate
+  *   more nodes than solves from scratch.
   *
   * The inherited intMaxThread [1] sets the number of workers of the
   * parallel tree exploration [see ParallelDFSSolve(); 1 = serial, 0 = one
@@ -720,45 +721,45 @@ class BranchAndXSolver : public Solver {
     maxNodes = ( value <= 0 ) ? INT_MAX : value;
     break;
    case( intTreeExplorer ):
-    if( ( value < OwnExplorer ) || ( value > PBeFS ) )
+    if( ( value < OwnExplorer ) || ( value > SchemeExplorer ) )
      throw( std::invalid_argument( "BranchAndXSolver::set_par: "
             "invalid intTreeExplorer" ) );
     treeExplorer = static_cast< TreeExplorer >( value );
     break;
-   case( intPBeFSSpawnDepth ):
-    pbefsSpawnDepth = std::max( 0 , value );
+   case( intBnXSpawnDepth ):
+    bnxSpawnDepth = std::max( 0 , value );
     break;
-   case( intPBeFSBudget ):
-    pbefsBudget = std::max( 0 , value );
+   case( intBnXBudget ):
+    bnxBudget = std::max( 0 , value );
     break;
-   case( intPBeFSSplitShared ):
-    pbefsSplitShared = ( value != 0 );
+   case( intBnXSplitShared ):
+    bnxSplitShared = ( value != 0 );
     break;
-   case( intPBeFSRaceNodes ):
-    pbefsRaceNodes = std::max( 0 , value );
+   case( intBnXRaceNodes ):
+    bnxRaceNodes = std::max( 0 , value );
     break;
    case( intNodeState ):
     nodeState = value;
     break;
-   case( intPBeFSLocality ):
+   case( intBnXLocality ):
     if( ( value < 0 ) || ( value > 1 ) )
      throw( std::invalid_argument( "BranchAndXSolver::set_par: "
-            "invalid intPBeFSLocality" ) );
-    pbefsLocality = ( value != 0 );
+            "invalid intBnXLocality" ) );
+    bnxLocality = ( value != 0 );
     break;
-   case( intPBeFSLocalityScan ):
-    pbefsLocalityScan = std::max( 1 , value );
+   case( intBnXLocalityScan ):
+    bnxLocalityScan = std::max( 1 , value );
     break;
-   case( intPBeFSLocalityLockedScan ):
-    pbefsLocalityLockedScan = std::max( 1 , value );
+   case( intBnXLocalityLockedScan ):
+    bnxLocalityLockedScan = std::max( 1 , value );
     break;
-   case( intPBeFSTiesByDepth ):
-    pbefsTiesByDepth = ( value != 0 );
+   case( intBnXTiesByDepth ):
+    bnxTiesByDepth = ( value != 0 );
     break;
-   case( intPBeFSIncremental ):
-    pbefsIncremental = ( value != 0 );
-    if( ! pbefsIncremental )
-     f_pbefsTree.reset();
+   case( intBnXIncremental ):
+    bnxIncremental = ( value != 0 );
+    if( ! bnxIncremental )
+     f_schemeTree.reset();
     break;
    case( intLogVerb ):
     logVerb = value;
@@ -791,8 +792,8 @@ class BranchAndXSolver : public Solver {
   *   maximizing) gives the cutoff. A change of it discards the tree retained
   *   for reoptimization, which may have been pruned against the old one.
   *
-  * - dblPBeFSLocalityGap [0.25]: the width of the window of the selection
-  *   by locality of PBeFS [see intPBeFSLocality], as a fraction of the gap
+  * - dblBnXLocalityGap [0.25]: the width of the window of the selection
+  *   by locality [see intBnXLocality], as a fraction of the gap
   *   between the incumbent and the best bound of the open nodes; 0, and
   *   any value while there is no incumbent, leaves only the nodes of the
   *   best bound, whose ties go by the Changes. A negative value throws
@@ -819,11 +820,11 @@ class BranchAndXSolver : public Solver {
      changes = Modification::eModAll;
     lwCutOff = value;
     break;
-   case( dblPBeFSLocalityGap ):
+   case( dblBnXLocalityGap ):
     if( ! ( value >= 0 ) )
      throw( std::invalid_argument( "BranchAndXSolver::set_par: "
-            "invalid dblPBeFSLocalityGap" ) );
-    pbefsLocalityGap = value;
+            "invalid dblBnXLocalityGap" ) );
+    bnxLocalityGap = value;
     break;
    default:
     Solver::set_par( par , value );
@@ -842,11 +843,10 @@ class BranchAndXSolver : public Solver {
   *   name (the default) means no BlockSolverConfig: the inner Solver
   *   already there, if any, are kept.
   *
-  * - strPBeFSScheme ["stealing"]: the name of the scheme of the
-  *   branch-and-bound of PBeFS that explores the tree when intTreeExplorer
-  *   is PBeFS, which is given to PBeFS as it is, so that every scheme of
-  *   PBeFS can be named [see bb_scheme() in PBeFS]; an unknown name throws
-  *   std::invalid_argument.
+  * - strBnXScheme ["stealing"]: the name of the scheme of the parallel
+  *   branch-and-bound that explores the tree when intTreeExplorer is
+  *   SchemeExplorer, which is taken as it is, so that every scheme can be
+  *   named; an unknown name throws std::invalid_argument.
   *
   * - strCheckpointFile [""]: the netCDF file to which a solve of the
   *   explorations of this class stopped by a budget writes its frontier
@@ -879,9 +879,9 @@ class BranchAndXSolver : public Solver {
   * taking a const reference forwards to [see ThinComputeInterface]. */
 
  void set_par( idx_type par , std::string && value ) override {
-  if( par == strPBeFSScheme ) {
-   checkPBeFSScheme( value );
-   pbefsScheme = std::move( value );
+  if( par == strBnXScheme ) {
+   checkScheme( value );
+   bnxScheme = std::move( value );
    return;
    }
   if( par == strCheckpointFile ) {
@@ -919,27 +919,27 @@ class BranchAndXSolver : public Solver {
 
 /*--------------------------------------------------------------------------*/
  /// set the vector-of-int parameters of BranchAndXSolver
- /** - vintPBeFSRace [empty]: the strategies [see intSolveMethod] of the
-  *   racers that the branch-and-bound of PBeFS [see intTreeExplorer] starts
+ /** - vintBnXRace [empty]: the strategies [see intSolveMethod] of the
+  *   racers that the scheme explorer [see intTreeExplorer] starts
   *   with: the racer k explores the tree from the root by the k-th of them
   *   with the inner Solver of the worker k [see
   *   vstrWorkerBlockSolverConfigurationFile], all of them at once and
-  *   pruning by the best incumbent of all, for at most intPBeFSRaceNodes
-  *   nodes, and the scheme of strPBeFSScheme goes on from the open nodes of
+  *   pruning by the best incumbent of all, for at most intBnXRaceNodes
+  *   nodes, and the scheme of strBnXScheme goes on from the open nodes of
   *   the racer with the best bound; the racers beyond the workers are left
   *   out, and the empty vector (the default) means no race. A strategy out
   *   of SolveMethod throws std::invalid_argument. */
 
  void set_par( idx_type par , std::vector< int > && value ) override {
-  if( par != vintPBeFSRace ) {
+  if( par != vintBnXRace ) {
    Solver::set_par( par , std::move( value ) );
    return;
    }
   for( const auto m : value )
    if( ( m < DFS ) || ( m > BestEstimate ) )
     throw( std::invalid_argument( "BranchAndXSolver::set_par: invalid "
-                                  "strategy in vintPBeFSRace" ) );
-  pbefsRace = std::move( value );
+                                  "strategy in vintBnXRace" ) );
+  bnxRace = std::move( value );
   }
 
 /*--------------------------------------------------------------------------*/
@@ -1118,7 +1118,7 @@ class BranchAndXSolver : public Solver {
   * same Solver set is neither its father nor a brother, i.e., when the
   * RelaxationSolver start from the state of a node far from it. A move is
   * a repositioning of the Solver along a path of the tree, of which the
-  * Changes are counted: in PBeFS one before each evaluation, in the
+  * Changes are counted: in the schemes one before each evaluation, in the
   * other explorations the claim of a subtree by a worker, its release and
   * the moves of the serial exploration to the node extracted from the open
   * set, the step from a father to the child evaluated right after it and
@@ -1169,7 +1169,8 @@ class BranchAndXSolver : public Solver {
   };
 
 /*--------------------------------------------------------------------------*/
- /// what the last compute() did of the tree kept by PBeFS [see PBeFSSolve()]
+ /// what the last compute() did of the tree kept by the scheme explorer
+ /// [see SchemeSolve()]
 
  struct KeptTreeRepair {
   std::size_t leaves = 0;       ///< the leaves of the tree kept
@@ -1180,8 +1181,8 @@ class BranchAndXSolver : public Solver {
   bool restarted = false;       ///< the search was from the root
   };
 
- /// what the last compute() did of the tree kept by PBeFS, all zero if it
- /// kept none or searched from the root the first time
+ /// what the last compute() did of the tree kept by the scheme explorer,
+ /// all zero if it kept none or searched from the root the first time
 
  [[nodiscard]] const KeptTreeRepair & get_kept_tree_repair( void ) const {
   return( f_keptRepair );
@@ -1274,22 +1275,22 @@ class BranchAndXSolver : public Solver {
    case( intReoptimize ):                return( 0 );
    case( intMaxNodes ):                  return( INT_MAX );
    case( intTreeExplorer ):              return( int( OwnExplorer ) );
-   case( intPBeFSSpawnDepth ):           return( 0 );
-   case( intPBeFSBudget ):               return( 0 );
-   case( intPBeFSSplitShared ):          return( 0 );
-   case( intPBeFSRaceNodes ):            return( 0 );
+   case( intBnXSpawnDepth ):           return( 0 );
+   case( intBnXBudget ):               return( 0 );
+   case( intBnXSplitShared ):          return( 0 );
+   case( intBnXRaceNodes ):            return( 0 );
    case( intNodeState ):                 return( 0 );
-   case( intPBeFSLocality ):             return( 0 );
-   case( intPBeFSLocalityScan ):         return( 16 );
-   case( intPBeFSLocalityLockedScan ):   return( 1 );
-   case( intPBeFSTiesByDepth ):          return( 1 );
-   case( intPBeFSIncremental ):          return( 0 );
+   case( intBnXLocality ):             return( 0 );
+   case( intBnXLocalityScan ):         return( 16 );
+   case( intBnXLocalityLockedScan ):   return( 1 );
+   case( intBnXTiesByDepth ):          return( 1 );
+   case( intBnXIncremental ):          return( 0 );
    }
   return( Solver::get_dflt_int_par( par ) );
   }
 
  [[nodiscard]] double get_dflt_dbl_par( idx_type par ) const override {
-  if( par == dblPBeFSLocalityGap )
+  if( par == dblBnXLocalityGap )
    return( 0.25 );
   return( Solver::get_dflt_dbl_par( par ) );
   }
@@ -1297,7 +1298,7 @@ class BranchAndXSolver : public Solver {
  [[nodiscard]] const std::vector< int > & get_dflt_vint_par( idx_type par )
   const override {
   static const std::vector< int > none;
-  if( par == vintPBeFSRace )
+  if( par == vintBnXRace )
    return( none );
   return( Solver::get_dflt_vint_par( par ) );
   }
@@ -1316,7 +1317,7 @@ class BranchAndXSolver : public Solver {
    static const std::string dfltRS;
    return( dfltRS );
    }
-  if( par == strPBeFSScheme ) {
+  if( par == strBnXScheme ) {
    static const std::string dfltScheme = "stealing";
    return( dfltScheme );
    }
@@ -1338,16 +1339,16 @@ class BranchAndXSolver : public Solver {
    case( intReoptimize ):                return( reoptimize );
    case( intMaxNodes ):                  return( maxNodes );
    case( intTreeExplorer ):              return( int( treeExplorer ) );
-   case( intPBeFSSpawnDepth ):           return( pbefsSpawnDepth );
-   case( intPBeFSBudget ):               return( pbefsBudget );
-   case( intPBeFSSplitShared ):          return( pbefsSplitShared ? 1 : 0 );
-   case( intPBeFSRaceNodes ):            return( pbefsRaceNodes );
+   case( intBnXSpawnDepth ):           return( bnxSpawnDepth );
+   case( intBnXBudget ):               return( bnxBudget );
+   case( intBnXSplitShared ):          return( bnxSplitShared ? 1 : 0 );
+   case( intBnXRaceNodes ):            return( bnxRaceNodes );
    case( intNodeState ):                 return( nodeState );
-   case( intPBeFSLocality ):             return( pbefsLocality ? 1 : 0 );
-   case( intPBeFSLocalityScan ):         return( pbefsLocalityScan );
-   case( intPBeFSLocalityLockedScan ):   return( pbefsLocalityLockedScan );
-   case( intPBeFSTiesByDepth ):          return( pbefsTiesByDepth ? 1 : 0 );
-   case( intPBeFSIncremental ):          return( pbefsIncremental ? 1 : 0 );
+   case( intBnXLocality ):             return( bnxLocality ? 1 : 0 );
+   case( intBnXLocalityScan ):         return( bnxLocalityScan );
+   case( intBnXLocalityLockedScan ):   return( bnxLocalityLockedScan );
+   case( intBnXTiesByDepth ):          return( bnxTiesByDepth ? 1 : 0 );
+   case( intBnXIncremental ):          return( bnxIncremental ? 1 : 0 );
    case( intLogVerb ):                   return( logVerb );
    }
   return( Solver::get_int_par( par ) );
@@ -1355,8 +1356,8 @@ class BranchAndXSolver : public Solver {
 
  [[nodiscard]] const std::vector< int > & get_vint_par( idx_type par )
   const override {
-  if( par == vintPBeFSRace )
-   return( pbefsRace );
+  if( par == vintBnXRace )
+   return( bnxRace );
   return( Solver::get_vint_par( par ) );
   }
 
@@ -1374,7 +1375,7 @@ class BranchAndXSolver : public Solver {
    case( dblAbsAcc ):  return( absAcc );
    case( dblUpCutOff ): return( upCutOff );
    case( dblLwCutOff ): return( lwCutOff );
-   case( dblPBeFSLocalityGap ): return( pbefsLocalityGap );
+   case( dblBnXLocalityGap ): return( bnxLocalityGap );
    }
   return( Solver::get_dbl_par( par ) );
   }
@@ -1383,8 +1384,8 @@ class BranchAndXSolver : public Solver {
   const override {
   if( par == strNameOfBlockSolverConfigurationFile )
    return( nameRS );
-  if( par == strPBeFSScheme )
-   return( pbefsScheme );
+  if( par == strBnXScheme )
+   return( bnxScheme );
   if( par == strCheckpointFile )
    return( checkpointFile );
   if( par == strRestartFile )
@@ -1408,33 +1409,33 @@ class BranchAndXSolver : public Solver {
    return( intMaxNodes );
   if( name == "intTreeExplorer" )
    return( intTreeExplorer );
-  if( name == "intPBeFSSpawnDepth" )
-   return( intPBeFSSpawnDepth );
-  if( name == "intPBeFSBudget" )
-   return( intPBeFSBudget );
-  if( name == "intPBeFSSplitShared" )
-   return( intPBeFSSplitShared );
-  if( name == "intPBeFSRaceNodes" )
-   return( intPBeFSRaceNodes );
+  if( name == "intBnXSpawnDepth" )
+   return( intBnXSpawnDepth );
+  if( name == "intBnXBudget" )
+   return( intBnXBudget );
+  if( name == "intBnXSplitShared" )
+   return( intBnXSplitShared );
+  if( name == "intBnXRaceNodes" )
+   return( intBnXRaceNodes );
   if( name == "intNodeState" )
    return( intNodeState );
-  if( name == "intPBeFSLocality" )
-   return( intPBeFSLocality );
-  if( name == "intPBeFSLocalityScan" )
-   return( intPBeFSLocalityScan );
-  if( name == "intPBeFSLocalityLockedScan" )
-   return( intPBeFSLocalityLockedScan );
-  if( name == "intPBeFSTiesByDepth" )
-   return( intPBeFSTiesByDepth );
-  if( name == "intPBeFSIncremental" )
-   return( intPBeFSIncremental );
+  if( name == "intBnXLocality" )
+   return( intBnXLocality );
+  if( name == "intBnXLocalityScan" )
+   return( intBnXLocalityScan );
+  if( name == "intBnXLocalityLockedScan" )
+   return( intBnXLocalityLockedScan );
+  if( name == "intBnXTiesByDepth" )
+   return( intBnXTiesByDepth );
+  if( name == "intBnXIncremental" )
+   return( intBnXIncremental );
   return( Solver::int_par_str2idx( name ) );
   }
 
  [[nodiscard]] idx_type dbl_par_str2idx( const std::string & name )
   const override {
-  if( name == "dblPBeFSLocalityGap" )
-   return( dblPBeFSLocalityGap );
+  if( name == "dblBnXLocalityGap" )
+   return( dblBnXLocalityGap );
   return( Solver::dbl_par_str2idx( name ) );
   }
 
@@ -1442,8 +1443,8 @@ class BranchAndXSolver : public Solver {
   const override {
   if( name == "strNameOfBlockSolverConfigurationFile" )
    return( strNameOfBlockSolverConfigurationFile );
-  if( name == "strPBeFSScheme" )
-   return( strPBeFSScheme );
+  if( name == "strBnXScheme" )
+   return( strBnXScheme );
   if( name == "strCheckpointFile" )
    return( strCheckpointFile );
   if( name == "strRestartFile" )
@@ -1453,8 +1454,8 @@ class BranchAndXSolver : public Solver {
 
  [[nodiscard]] idx_type vint_par_str2idx( const std::string & name )
   const override {
-  if( name == "vintPBeFSRace" )
-   return( vintPBeFSRace );
+  if( name == "vintBnXRace" )
+   return( vintBnXRace );
   return( Solver::vint_par_str2idx( name ) );
   }
 
@@ -1474,16 +1475,16 @@ class BranchAndXSolver : public Solver {
                                       "intBoundingProtocol" ,
                                       "intReoptimize" , "intMaxNodes" ,
                                       "intTreeExplorer" ,
-                                      "intPBeFSSpawnDepth" ,
-                                      "intPBeFSBudget" ,
-                                      "intPBeFSSplitShared" ,
-                                      "intPBeFSRaceNodes" ,
+                                      "intBnXSpawnDepth" ,
+                                      "intBnXBudget" ,
+                                      "intBnXSplitShared" ,
+                                      "intBnXRaceNodes" ,
                                       "intNodeState" ,
-                                      "intPBeFSLocality" ,
-                                      "intPBeFSLocalityScan" ,
-                                      "intPBeFSLocalityLockedScan" ,
-                                      "intPBeFSTiesByDepth" ,
-                                      "intPBeFSIncremental" };
+                                      "intBnXLocality" ,
+                                      "intBnXLocalityScan" ,
+                                      "intBnXLocalityLockedScan" ,
+                                      "intBnXTiesByDepth" ,
+                                      "intBnXIncremental" };
   if( ( idx >= intSolveMethod ) && ( idx < intLastBXSPar ) )
    return( pars[ idx - intSolveMethod ] );
   return( Solver::int_par_idx2str( idx ) );
@@ -1491,8 +1492,8 @@ class BranchAndXSolver : public Solver {
 
  [[nodiscard]] const std::string & dbl_par_idx2str( idx_type idx )
   const override {
-  if( idx == dblPBeFSLocalityGap ) {
-   static const std::string par = "dblPBeFSLocalityGap";
+  if( idx == dblBnXLocalityGap ) {
+   static const std::string par = "dblBnXLocalityGap";
    return( par );
    }
   return( Solver::dbl_par_idx2str( idx ) );
@@ -1504,8 +1505,8 @@ class BranchAndXSolver : public Solver {
    static const std::string par = "strNameOfBlockSolverConfigurationFile";
    return( par );
    }
-  if( idx == strPBeFSScheme ) {
-   static const std::string par = "strPBeFSScheme";
+  if( idx == strBnXScheme ) {
+   static const std::string par = "strBnXScheme";
    return( par );
    }
   if( idx == strCheckpointFile ) {
@@ -1521,8 +1522,8 @@ class BranchAndXSolver : public Solver {
 
  [[nodiscard]] const std::string & vint_par_idx2str( idx_type idx )
   const override {
-  if( idx == vintPBeFSRace ) {
-   static const std::string par = "vintPBeFSRace";
+  if( idx == vintBnXRace ) {
+   static const std::string par = "vintBnXRace";
    return( par );
    }
   return( Solver::vint_par_idx2str( idx ) );
@@ -1846,9 +1847,9 @@ class BranchAndXSolver : public Solver {
  int ParallelDFSSolve( std::mutex & globalMutex , int K , bool resume );
 
 /*--------------------------------------------------------------------------*/
- /// the exploration of the tree by the branch-and-bound of PBeFS
- /** The tree explored by the branch-and-bound of PBeFS, by the scheme that
-  * strPBeFSScheme names [see intTreeExplorer], with \p K workers, each
+ /// the exploration of the tree by the parallel branch-and-bound schemes
+ /** The tree explored by the parallel branch-and-bound, by the scheme that
+  * strBnXScheme names [see intTreeExplorer], with \p K workers, each
   * driving its own set of inner Solver [see createWorkerSolvers()]. A node
   * is the Change that generates it from its parent, linked to the node of
   * the parent, so that any worker can reach it: the worker moves its Solver
@@ -1856,19 +1857,20 @@ class BranchAndXSolver : public Solver {
   * their deepest common ancestor (with undo Changes of its own) and
   * applying those down from it. The evaluation of a node is that of the
   * other explorations [see evaluateNode()], against the incumbent that
-  * PBeFS gives the worker before each evaluation (by cutoff()), which the
-  * worker keeps on its own together with the Solution it finds; hence, the
-  * outcome is that of the scheme, also when the scheme makes it the same
-  * at every run. The Solution stays in the node, and that of the incumbent
-  * node is the one of the solve. With the eager bounding protocol the
-  * children are evaluated when they are generated, with the lazy one when
-  * they are extracted; with the eager one, a child whose evaluation has
-  * found a feasible solution is given to the search even when it cannot
-  * improve on that solution, and the solution is lost only if the
-  * incumbent is within the tolerances of it when the child is extracted.
+  * the scheme gives the worker before each evaluation (by cutoff()), which
+  * the worker keeps on its own together with the Solution it finds; hence,
+  * the outcome is that of the scheme, also when the scheme makes it the
+  * same at every run. The Solution stays in the node, and that of the
+  * incumbent node is the one of the solve. With the eager bounding
+  * protocol the children are evaluated when they are generated, with the
+  * lazy one when they are extracted; with the eager one, a child whose
+  * evaluation has found a feasible solution is given to the search even
+  * when it cannot improve on that solution, and the solution is lost only
+  * if the incumbent is within the tolerances of it when the child is
+  * extracted.
   *
-  * With intPBeFSIncremental, the tree is kept across compute() calls by the
-  * incremental branch-and-bound of PBeFS, with every child given to the
+  * With intBnXIncremental, the tree is kept across compute() calls by the
+  * incremental branch-and-bound of the scheme, with every child given to the
   * search (the eager protocol included) and the nodes fenced by the bound
   * or by a cutoff given to the search with their bound rather than as
   * infeasible, so that the leaves cover the region. A re-solve tells it
@@ -1894,27 +1896,28 @@ class BranchAndXSolver : public Solver {
   * of Objective that are a LinearFunction or a DQuadFunction (or none) in
   * every Block, as checked on the incumbent of the previous search. The
   * evaluation of a node is done again under the new data when the search
-  * reaches it; PBeFS searches again the leaves that the changes reopen,
+  * reaches it; the scheme searches again the leaves that the changes reopen,
   * and from the root when they are more than the nodes of its last search
   * from the root [see get_kept_tree_repair()]. A Modification that the
   * tree does not survive [see keeps_tree()], a change of the sense, of
   * the parameters of the search or of the number of workers, an error and
   * an exception discard the tree, and the search starts from the root. */
 
- int PBeFSSolve( std::mutex & globalMutex , int K );
+ int SchemeSolve( std::mutex & globalMutex , int K );
 
 /*--------------------------------------------------------------------------*/
- /// throws std::invalid_argument if PBeFS has no scheme of the given name
- /// [see strPBeFSScheme]
+ /// throws std::invalid_argument if there is no scheme of the given name
+ /// [see strBnXScheme]
 
- static void checkPBeFSScheme( const std::string & name );
+ static void checkScheme( const std::string & name );
 
 /*--------------------------------------------------------------------------*/
  /// delete the tree retained for reoptimization (if any) and its frontier,
  /// the frontier of a solve stopped by a budget [see f_resumeOpen], and the
- /// tree kept by PBeFS unless \p keepPBeFS [see PBeFSSolve()]
+ /// tree kept by the scheme explorer unless \p keepScheme [see
+ /// SchemeSolve()]
 
- void discardRetainedTree( bool keepPBeFS = false );
+ void discardRetainedTree( bool keepScheme = false );
 
 /*--------------------------------------------------------------------------*/
  /// forget the frontier of a solve stopped by a budget, which a change has
@@ -2169,18 +2172,18 @@ class BranchAndXSolver : public Solver {
  /// than retained for reoptimization [see intReoptimize]
  bool f_resumeOnly = false;
 
- /// what the last re-solve of the tree kept by PBeFS has done [see
- /// get_kept_tree_repair()]
+ /// what the last re-solve of the tree kept by the scheme explorer has
+ /// done [see get_kept_tree_repair()]
  KeptTreeRepair f_keptRepair;
 
- /// the tree kept by the branch-and-bound of PBeFS for reoptimization
- /// [see intPBeFSIncremental and PBeFSSolve()], whose type only the source
+ /// the tree kept by the scheme explorer for reoptimization
+ /// [see intBnXIncremental and SchemeSolve()], whose type only the source
  /// knows, nullptr if none
- std::shared_ptr< void > f_pbefsTree;
+ std::shared_ptr< void > f_schemeTree;
 
  /// the outstanding Modification that the tree survives [see keeps_tree()],
  /// those in a GroupModification one by one, in the order in which they
- /// came, which PBeFSSolve() tells the tree it keeps
+ /// came, which SchemeSolve() tells the tree it keeps
  std::vector< sp_Mod > v_changes;
 
  /// node evaluations in the current compute(), also shared by DFS workers
@@ -2227,16 +2230,16 @@ class BranchAndXSolver : public Solver {
 
  std::string nameRS;          ///< name of the BlockSolverConfig file
 
- std::string pbefsScheme = "stealing";  ///< the scheme of PBeFS (see
-                                      ///< strPBeFSScheme)
+ std::string bnxScheme = "stealing";  ///< the scheme (see
+                                      ///< strBnXScheme)
 
- int pbefsSpawnDepth = 0;  ///< see intPBeFSSpawnDepth
+ int bnxSpawnDepth = 0;  ///< see intBnXSpawnDepth
 
- int pbefsBudget = 0;      ///< see intPBeFSBudget
+ int bnxBudget = 0;      ///< see intBnXBudget
 
- bool pbefsSplitShared = false;  ///< see intPBeFSSplitShared
+ bool bnxSplitShared = false;  ///< see intBnXSplitShared
 
- int pbefsRaceNodes = 0;   ///< see intPBeFSRaceNodes
+ int bnxRaceNodes = 0;   ///< see intBnXRaceNodes
 
  int nodeState = 0;        ///< see intNodeState
 
@@ -2247,19 +2250,19 @@ class BranchAndXSolver : public Solver {
  /// whether the next compute() reads restartFile [see strRestartFile]
  bool f_restartPending = false;
 
- bool pbefsLocality = false;    ///< see intPBeFSLocality
+ bool bnxLocality = false;    ///< see intBnXLocality
 
- int pbefsLocalityScan = 16;    ///< see intPBeFSLocalityScan
+ int bnxLocalityScan = 16;    ///< see intBnXLocalityScan
 
- int pbefsLocalityLockedScan = 1;  ///< see intPBeFSLocalityLockedScan
+ int bnxLocalityLockedScan = 1;  ///< see intBnXLocalityLockedScan
 
- bool pbefsTiesByDepth = true;  ///< see intPBeFSTiesByDepth
+ bool bnxTiesByDepth = true;  ///< see intBnXTiesByDepth
 
- bool pbefsIncremental = false;  ///< see intPBeFSIncremental
+ bool bnxIncremental = false;  ///< see intBnXIncremental
 
- double pbefsLocalityGap = 0.25;  ///< see dblPBeFSLocalityGap
+ double bnxLocalityGap = 0.25;  ///< see dblBnXLocalityGap
 
- std::vector< int > pbefsRace;  ///< see vintPBeFSRace
+ std::vector< int > bnxRace;  ///< see vintBnXRace
 
  BlockSolverConfig * configurationRS;  ///< the inner BlockSolverConfig
 

@@ -1,29 +1,32 @@
 # - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
-# - - - - - - - - - - -  BXCfg-reopt-pbefs-shared.txt   - - - - - - - - - - -
+# - - - - - - - - - - - - BXCfg-reopt-scheme.txt  - - - - - - - - - - - - - -
 #
-# The ComputeConfig of BXCfg-reopt-pbefs.txt with the shared scheme of PBeFS.
+# The ComputeConfig of BXCfg-reopt.txt whose tree is explored by the
+# branch-and-bound of the schemes, by the default scheme (stealing), on one
+# worker, and kept by it across the calls of compute() [see intBnXIncremental].
 #
 # - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 # - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 
-*BXCfg-reopt-pbefs.txt +
+*BXCfg-reopt.txt +
 
 1  # f_diff == 1 ==> only the entries below are changed
 
-0  # number of integer parameters
+2  # number of integer parameters
 
 # now all the integer parameters
-# [none]
+intTreeExplorer   1  # SchemeExplorer [see TreeExplorer]
+intBnXIncremental 1  # the scheme keeps its tree
 
 0  # number of double parameters
 
 # now all the double parameters
 # [none]
 
-1  # number of string parameters
+0  # number of string parameters
 
 # now all the string parameters
-strPBeFSScheme shared
+# [none]
 
 0  # number of vector-of-int parameters
 
@@ -44,5 +47,5 @@ strPBeFSScheme shared
 *  # [none]
 
 # - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
-# - - - - - - - - - -  END BXCfg-reopt-pbefs-shared.txt   - - - - - - - - - -
+# - - - - - - - - - - - END BXCfg-reopt-scheme.txt  - - - - - - - - - - - - -
 # - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -

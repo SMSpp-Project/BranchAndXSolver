@@ -22,18 +22,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the time to create its copy of the Block and its Solver and the time it
   has lived; the log is as before with `intLogVerb` 0
 
-- the parameters `intPBeFSLocality`, `dblPBeFSLocalityGap`,
-  `intPBeFSLocalityScan` and `intPBeFSLocalityLockedScan`, the selection by
-  locality of PBeFS, by which a worker of the schemes `sequential`, `shared`
-  and `affinity` extracts, among the open nodes whose bound is within a
-  window of the best one, the one whose path from its last node has the
-  fewest Changes (off by default; when on, the window is a quarter of the
-  gap, 16 nodes are looked at in the queue of `sequential` and, as in
-  PBeFS, none in the queues under a lock, i.e., that of `shared` and the
-  pool of `affinity`, unless `intPBeFSLocalityLockedScan` is above 1), and
-  `intPBeFSTiesByDepth` [1], by which the ties of the open nodes of PBeFS go
-  to the deeper node, as in the own best-first search; the scheme
-  `affinity` of PBeFS can be named by `strPBeFSScheme`
+- the parameters `intBnXLocality`, `dblBnXLocalityGap`, `intBnXLocalityScan`
+  and `intBnXLocalityLockedScan`, the selection by locality, by which a
+  worker of the schemes `sequential`, `shared` and `affinity` extracts, among
+  the open nodes whose bound is within a window of the best one, the one
+  whose path from its last node has the fewest Changes (off by default; when
+  on, the window is a quarter of the gap, 16 nodes are looked at in the queue
+  of `sequential` and, as in the library of the schemes, none in the queues
+  under a lock, i.e., that of `shared` and the pool of `affinity`, unless
+  `intBnXLocalityLockedScan` is above 1), and `intBnXTiesByDepth` [1], by
+  which the ties of the open nodes of the schemes go to the deeper node, as
+  in the own best-first search; the scheme `affinity` can be named by
+  `strBnXScheme`
 
 - the parameters `strCheckpointFile` and `strRestartFile` of
   `BranchAndXSolver`: a solve stopped by a budget writes its frontier to the
@@ -76,46 +76,46 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   their time, so that the log tells the time of the moves from that of the
   evaluations; `moveBetweenNodes()` returns the length of the path
 
-- the parameters `intPBeFSSpawnDepth` and `intPBeFSBudget`, the spawn depth
-  of the schemes `depthbounded` and `ordered` of PBeFS and the backtracks
-  after which the scheme `budget` spawns tasks, whose defaults (those of
-  PBeFS) leave most of the workers idle on more than 4 of them
+- the parameters `intBnXSpawnDepth` and `intBnXBudget`, the spawn depth of
+  the schemes `depthbounded` and `ordered` and the backtracks after which the
+  scheme `budget` spawns tasks, whose defaults (those of the library of the
+  schemes) leave most of the workers idle on more than 4 of them
 
-- the parameter `intPBeFSSplitShared`, by which the workers of the scheme
-  `selfsplit` of PBeFS share their incumbent
+- the parameter `intBnXSplitShared`, by which the workers of the scheme
+  `selfsplit` share their incumbent
 
 - `dblUpCutOff` (`dblLwCutOff` when maximizing) is the incumbent that the
   exploration starts from, so that the nodes are pruned against it, and a
   solve with no solution better than it ends in `kCutOff`
 
-- the race of PBeFS before its scheme, by `vintPBeFSRace` (the strategy of
-  each racer) and `intPBeFSRaceNodes`, and
+- the race of strategies before the scheme, by `vintBnXRace` (the strategy of
+  each racer) and `intBnXRaceNodes`, and
   `vstrWorkerBlockSolverConfigurationFile`, the BlockSolverConfig of each
   worker of the parallel explorations but the first, so that the racers
   (and the workers) may have differently configured inner Solver
 
-- `intPBeFSIncremental` [0]: when not 0, the branch-and-bound of PBeFS
+- `intBnXIncremental` [0]: when not 0, the branch-and-bound of the schemes
   keeps its tree across the calls of `compute()`, by the
-  `IncrementalBranchAndBound` of PBeFS, where it searches from the root at
-  each of them otherwise: a re-solve tells it, for each `Modification` that
-  the tree survives, whether the region may only shrink, only grow or both,
-  and whether the objective may only get worse, and PBeFS searches again
-  only the leaves that these changes reopen; the incumbent stays, with its
-  value computed again after a change of the `Objective`, when its solution
-  satisfies the changed `RowConstraint` (bounds included) and the
-  `Variable` made integer, and when the `Objective` of every `Block` is
-  linear or quadratic separable; each node keeps the bounds of the
-  `ColVariable` of the `OneVarConstraint` as they were when it was
-  evaluated, as a difference from those of its parent, so that a
-  restriction of the bounds of a `ColVariable` concerns only the nodes
-  whose bounds of it are not within the new ones, and a change of the
-  coefficients of a `LinearFunction` in the `Objective` moves the bound of
-  a node by its least value over the bounds of the node (by the constant,
-  for a change of the constant); `get_kept_tree_repair()` tells how many
-  leaves the last re-solve kept, searched again and found not concerned;
-  with a cutoff it still searches from the root; it is off by default
-  since, on sequences of `Modification` of a knapsack, the re-solves
-  evaluate 1.2 to 6.6 times the nodes of a solve from scratch
+  `IncrementalBranchAndBound` of the library of the schemes, where it
+  searches from the root at each of them otherwise: a re-solve tells it, for
+  each `Modification` that the tree survives, whether the region may only
+  shrink, only grow or both, and whether the objective may only get worse,
+  and the scheme searches again only the leaves that these changes reopen;
+  the incumbent stays, with its value computed again after a change of the
+  `Objective`, when its solution satisfies the changed `RowConstraint`
+  (bounds included) and the `Variable` made integer, and when the `Objective`
+  of every `Block` is linear or quadratic separable; each node keeps the
+  bounds of the `ColVariable` of the `OneVarConstraint` as they were when it
+  was evaluated, as a difference from those of its parent, so that a
+  restriction of the bounds of a `ColVariable` concerns only the nodes whose
+  bounds of it are not within the new ones, and a change of the coefficients
+  of a `LinearFunction` in the `Objective` moves the bound of a node by its
+  least value over the bounds of the node (by the constant, for a change of
+  the constant); `get_kept_tree_repair()` tells how many leaves the last
+  re-solve kept, searched again and found not concerned; with a cutoff it
+  still searches from the root; it is off by default since, on sequences of
+  `Modification` of a knapsack, the re-solves evaluate 1.2 to 6.6 times the
+  nodes of a solve from scratch
 
 - `intReoptimize` 2: a re-solve bounds each node of the frontier of the
   retained tree again by shifting its bound to the new data
@@ -129,20 +129,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The parameters of the parallel branch-and-bound schemes are named after
+  the Solver: `strBnXScheme`, `intBnXSpawnDepth`, `intBnXBudget`,
+  `intBnXSplitShared`, `intBnXRaceNodes`, `vintBnXRace`,
+  `intBnXIncremental`, `intBnXLocality`, `intBnXLocalityScan`,
+  `intBnXLocalityLockedScan`, `dblBnXLocalityGap` and `intBnXTiesByDepth`;
+  the value 1 of `intTreeExplorer` is `SchemeExplorer`, and the
+  configurations of the tests are `BXCfg-reopt-scheme*.txt`.
+
 - `intMaxThread` follows the convention of `ThinComputeInterface`: 1, the
   default, is the serial exploration, k > 1 the parallel one with k workers,
   as before, and 0 the parallel one with a worker per core, where it was
   serial
 
-- PBeFS is at the commit ba9ec30 of its main, whose ties of the open nodes
-  go to the deeper node and then to the last pushed, where they went to the
-  last pushed alone (`intPBeFSTiesByDepth` = 0), and which pushes the
-  children of a node in the reverse of the order of the branches, so that
-  the first branch is extracted first among siblings of equal key in every
-  scheme and strategy: the branches are given to PBeFS in their order,
-  where they were reversed for depth-first and `BestFSDive`
+- the library of the schemes is at the commit ba9ec30 of its main, whose ties
+  of the open nodes go to the deeper node and then to the last pushed, where
+  they went to the last pushed alone (`intBnXTiesByDepth` = 0), and which
+  pushes the children of a node in the reverse of the order of the branches,
+  so that the first branch is extracted first among siblings of equal key in
+  every scheme and strategy: the branches are given to the scheme in their
+  order, where they were reversed for depth-first and `BestFSDive`
 
-- the default of `strPBeFSScheme` is `stealing`, where it was `shared`: on
+- the default of `strBnXScheme` is `stealing`, where it was `shared`: on
   the knapsacks, whose nodes are cheap and whose moves along the tree
   dominate, each worker keeping to its own subtree was about three times as
   fast on 16 workers; a problem with costly nodes, as the generalized
@@ -187,11 +195,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   objective might not increase, which, after a bound relaxed, left the
   frontier with its old bounds and gave the optimum before the change
 
-- the value of a feasible solution that the eager evaluation of a child
-  finds is given with the child to the branch-and-bound of PBeFS, which
-  offers it to its incumbent at once: before, the incumbent of PBeFS waited
-  for the child to be extracted, and the best-first search evaluated every
-  open node of a smaller bound first (2991 nodes rather than 1763 on a
+- the value of a feasible solution that the eager evaluation of a child finds
+  is given with the child to the branch-and-bound of the schemes, which
+  offers it to its incumbent at once: before, the incumbent of the scheme
+  waited for the child to be extracted, and the best-first search evaluated
+  every open node of a smaller bound first (2991 nodes rather than 1763 on a
   generalized assignment); the scheme `sequential` with one worker now
   evaluates the nodes of the own best-first search
 
@@ -222,7 +230,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   depth-first exploration and in the parallel evaluation of the Solver of a
   node, the exception of one stops the others and is thrown by `compute()`
   once they are all back, where it ended the program; in the branch-and-bound
-  of PBeFS, the node being evaluated gives back the undo Change that it
+  of the schemes, the node being evaluated gives back the undo Change that it
   borrows from the worker, where it deleted it and the worker, going back
   to the root, applied and deleted it again
 
@@ -236,7 +244,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   branch, is refused with `std::logic_error`, as the documentation asks,
   where `compute()` went on and dereferenced the missing brancher
 
-- the exploration of PBeFS gives its incumbent to the GlobalInformation
+- the exploration of the schemes gives its incumbent to the GlobalInformation
   [see `GlobalInformation::str_Incumbent`] as it improves, where it stayed at
   the cutoff, so that the inner Solver that read it (e.g., to fix by reduced
   costs) see it as in the own tree, and it counts its evaluations in
@@ -329,7 +337,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - the parameter `intTreeExplorer`, by which the tree is explored by the
   branch-and-bound of PBeFS instead of the explorations of the
   BranchAndXSolver, on `intMaxThread` workers and by the scheme of PBeFS
-  that `strPBeFSScheme` names (`"shared"` by default), which is given to
+  that `strBnXScheme` names (`"shared"` by default), which is given to
   PBeFS as it is, with the same strategies (`BestEstimate` included),
   bounding protocols, tolerances and budgets; each worker moves its own
   inner Solver along the Changes of the path of a node and evaluates it

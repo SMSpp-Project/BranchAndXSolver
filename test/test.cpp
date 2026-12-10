@@ -1328,9 +1328,9 @@ void test_maximization( void )
  }
 
 /*--------------------------------------------------------------------------*/
-/// the branch-and-bound of PBeFS [see intTreeExplorer]: every
+/// the branch-and-bound of the schemes [see intTreeExplorer]: every
 /// strategy under both bounding protocols, in both senses, by every scheme
-/// that strPBeFSScheme names, a node budget stopping it, and the
+/// that strBnXScheme names, a node budget stopping it, and the
 /// infeasible boxes, while an unknown scheme is refused; one worker only,
 /// since the Box Solver write their bounds in the Block that the workers
 /// share (the tests with several workers are the batteries of the
@@ -1338,15 +1338,15 @@ void test_maximization( void )
 
 void test_tree_explorer( void )
 {
- std::cout << "the branch-and-bound of PBeFS" << std::endl;
+ std::cout << "the branch-and-bound of the schemes" << std::endl;
  const char * method[] = { "DFS" , "BFS" , "BestFS" , "BestFSDive" ,
                           "BestEstimate" };
  const auto label = []( const std::string & t ) {
-  return( "PBeFS " + t + ", " );
+  return( "scheme " + t + ", " );
   };
- const auto pbefs = []( Solver * bnx , const std::string & t ) {
-  set_int( bnx , "intTreeExplorer" , BranchAndXSolver::PBeFS );
-  set_str( bnx , "strPBeFSScheme" , t );
+ const auto scheme = []( Solver * bnx , const std::string & t ) {
+  set_int( bnx , "intTreeExplorer" , BranchAndXSolver::SchemeExplorer );
+  set_str( bnx , "strBnXScheme" , t );
   };
  const std::string explorers[] = { "sequential" , "shared" , "distributed" ,
                                    "deterministic" , "selfsplit" ,
@@ -1358,13 +1358,13 @@ void test_tree_explorer( void )
  bool refused = false;
  auto none = new_bnx();
  try {
-  set_str( none , "strPBeFSScheme" , "nonesuch" );
+  set_str( none , "strBnXScheme" , "nonesuch" );
   }
  catch( const std::invalid_argument & ) {
   refused = true;
   }
  delete none;
- check( refused , "PBeFS: an unknown scheme is refused" );
+ check( refused , "strBnXScheme: an unknown scheme is refused" );
 
  for( const auto & t : explorers )
   for( bool max : { false , true } )
@@ -1372,7 +1372,7 @@ void test_tree_explorer( void )
     for( int p = 0 ; p < 2 ; ++p ) {
      auto inst = make( max ? 11 : 7 , max );
      auto bnx = new_bnx();
-     pbefs( bnx , t );
+     scheme( bnx , t );
      set_int( bnx , "intSolveMethod" , m );
      set_int( bnx , "intBoundingProtocol" , p );
      inst.block->register_Solver( bnx );
@@ -1387,7 +1387,7 @@ void test_tree_explorer( void )
    const std::string tag = max ? ", max" : ", min";
    auto inst = make( 7 , max );
    auto bnx = new_bnx();
-   pbefs( bnx , t );
+   scheme( bnx , t );
    set_int( bnx , "intMaxNodes" , 2 );
    inst.block->register_Solver( bnx );
    solve_and_check_stop( bnx , inst , Solver::kStopIter ,
@@ -1398,14 +1398,14 @@ void test_tree_explorer( void )
    }
 
  // the spawn depth and the budget of the skeletons, deeper and smaller
- // than those of PBeFS
+ // than the defaults
  for( const std::string t : { "depthbounded" , "budget" , "ordered" } )
   for( bool max : { false , true } ) {
    auto inst = make( max ? 11 : 7 , max );
    auto bnx = new_bnx();
-   pbefs( bnx , t );
-   set_int( bnx , "intPBeFSSpawnDepth" , 5 );
-   set_int( bnx , "intPBeFSBudget" , 3 );
+   scheme( bnx , t );
+   set_int( bnx , "intBnXSpawnDepth" , 5 );
+   set_int( bnx , "intBnXBudget" , 3 );
    inst.block->register_Solver( bnx );
    solve_and_check( bnx , inst , label( t ) + "spawn depth 5, budget 3" +
                     ( max ? ", max" : ", min" ) );
@@ -1416,8 +1416,8 @@ void test_tree_explorer( void )
  for( bool max : { false , true } ) {
   auto inst = make( max ? 11 : 7 , max );
   auto bnx = new_bnx();
-  pbefs( bnx , "selfsplit" );
-  set_int( bnx , "intPBeFSSplitShared" , 1 );
+  scheme( bnx , "selfsplit" );
+  set_int( bnx , "intBnXSplitShared" , 1 );
   inst.block->register_Solver( bnx );
   solve_and_check( bnx , inst , label( "selfsplit" ) + "shared incumbent" +
                    ( max ? ", max" : ", min" ) );
@@ -1438,7 +1438,7 @@ void test_tree_explorer( void )
      inst.data[ 2 ].l = 0.2 , inst.data[ 2 ].u = 0.8;
     build( inst );
     auto bnx = new_bnx();
-    pbefs( bnx , t );
+    scheme( bnx , t );
     inst.block->register_Solver( bnx );
     const std::string name = label( t ) +
                              ( kind ? "no integer point" : "empty box" ) +
@@ -1453,17 +1453,16 @@ void test_tree_explorer( void )
  }
 
 /*--------------------------------------------------------------------------*/
-/// the scheme sequential of PBeFS with one worker evaluates the nodes of
-/// the own best-first search, in both senses, under both bounding
-/// protocols, with and without the heuristic, since the values that the
-/// eager evaluation of a child finds reach the incumbent of PBeFS at once;
-/// the selection by locality [see intPBeFSLocality], by the schemes that
-/// have it, and the ties by the push alone [see intPBeFSTiesByDepth] give
-/// the optimum
+/// the scheme sequential with one worker evaluates the nodes of the own
+/// best-first search, in both senses, under both bounding protocols, with
+/// and without the heuristic, since the values that the eager evaluation of
+/// a child finds reach the incumbent of the scheme at once; the selection
+/// by locality [see intBnXLocality], by the schemes that have it, and the
+/// ties by the push alone [see intBnXTiesByDepth] give the optimum
 
-void test_pbefs_locality( void )
+void test_scheme_locality( void )
 {
- std::cout << "PBeFS against the own best-first search, and its "
+ std::cout << "the scheme against the own best-first search, and its "
            << "locality" << std::endl;
  for( const std::string cfg : { "InnerBSCfg.txt" ,
                                 "InnerBSCfg-rounding.txt" } )
@@ -1475,23 +1474,23 @@ void test_pbefs_locality( void )
                               ( max ? ", max, " : ", min, " ) +
                               ( p ? "lazy" : "eager" );
      for( int t : { int( BranchAndXSolver::OwnExplorer ) ,
-                    int( BranchAndXSolver::PBeFS ) } ) {
+                    int( BranchAndXSolver::SchemeExplorer ) } ) {
       auto inst = make( seed , max );
       auto bnx = new_bnx( cfg );
       set_int( bnx , "intTreeExplorer" , t );
-      set_str( bnx , "strPBeFSScheme" , "sequential" );
+      set_str( bnx , "strBnXScheme" , "sequential" );
       set_int( bnx , "intSolveMethod" , BranchAndXSolver::BestFS );
       set_int( bnx , "intBoundingProtocol" , p );
       inst.block->register_Solver( bnx );
-      solve_and_check( bnx , inst , std::string( t ? "PBeFS, " : "own, " )
+      solve_and_check( bnx , inst , std::string( t ? "scheme, " : "own, " )
                        + name );
       nodes[ t ] = long( dynamic_cast< BranchAndXSolver * >( bnx )
                          ->get_evaluated_nodes() );
       destroy( inst );
       }
-     std::cout << "  " << name << ": own " << nodes[ 0 ] << " nodes, PBeFS "
+     std::cout << "  " << name << ": own " << nodes[ 0 ] << " nodes, scheme "
                << nodes[ 1 ] << std::endl;
-     check( nodes[ 0 ] == nodes[ 1 ] , name + ": PBeFS evaluates " +
+     check( nodes[ 0 ] == nodes[ 1 ] , name + ": the scheme evaluates " +
             std::to_string( nodes[ 1 ] ) + " nodes, the own search " +
             std::to_string( nodes[ 0 ] ) );
      }
@@ -1504,18 +1503,18 @@ void test_pbefs_locality( void )
      for( int ties = 0 ; ties < 2 ; ++ties ) {
       auto inst = make( max ? 11 : 7 , max );
       auto bnx = new_bnx( "InnerBSCfg-rounding.txt" );
-      set_int( bnx , "intTreeExplorer" , BranchAndXSolver::PBeFS );
-      set_str( bnx , "strPBeFSScheme" , t );
+      set_int( bnx , "intTreeExplorer" , BranchAndXSolver::SchemeExplorer );
+      set_str( bnx , "strBnXScheme" , t );
       set_int( bnx , "intSolveMethod" , m ? BranchAndXSolver::BestFSDive
                                           : BranchAndXSolver::BestFS );
       set_int( bnx , "intBoundingProtocol" , p );
-      set_int( bnx , "intPBeFSLocality" , 1 );
-      set_int( bnx , "intPBeFSLocalityScan" , 4 );
-      set_int( bnx , "intPBeFSLocalityLockedScan" , 4 );
-      set_int( bnx , "intPBeFSTiesByDepth" , ties );
-      bnx->set_par( bnx->dbl_par_str2idx( "dblPBeFSLocalityGap" ) , 0.5 );
+      set_int( bnx , "intBnXLocality" , 1 );
+      set_int( bnx , "intBnXLocalityScan" , 4 );
+      set_int( bnx , "intBnXLocalityLockedScan" , 4 );
+      set_int( bnx , "intBnXTiesByDepth" , ties );
+      bnx->set_par( bnx->dbl_par_str2idx( "dblBnXLocalityGap" ) , 0.5 );
       inst.block->register_Solver( bnx );
-      solve_and_check( bnx , inst , "PBeFS " + t + ", locality, " +
+      solve_and_check( bnx , inst , "scheme " + t + ", locality, " +
                        ( max ? "max, " : "min, " ) + method[ m ] +
                        ( p ? ", lazy" : ", eager" ) +
                        ( ties ? "" : ", ties by push" ) );
@@ -1540,7 +1539,7 @@ void test_best_estimate( void )
  for( const char * cfg : { "InnerBSCfg-estimate.txt" ,
                            "InnerBSCfg-wrong-estimate.txt" } )
   for( int t : { int( BranchAndXSolver::OwnExplorer ) ,
-                 int( BranchAndXSolver::PBeFS ) } )
+                 int( BranchAndXSolver::SchemeExplorer ) } )
    for( bool max : { false , true } )
     for( int p = 0 ; p < 2 ; ++p ) {
      auto inst = make( max ? 11 : 7 , max );
@@ -1554,7 +1553,7 @@ void test_best_estimate( void )
                         std::string::npos;
      const std::string name = std::string( wrong ? "wrong" : "right" ) +
                               " estimates, " +
-                              ( t ? "PBeFS, " : "own, " ) +
+                              ( t ? "scheme, " : "own, " ) +
                               ( max ? "max, " : "min, " ) +
                               ( p ? "lazy" : "eager" );
      BoxRelaxation::trace.clear();
@@ -1566,13 +1565,13 @@ void test_best_estimate( void )
      }
 
  for( int t : { int( BranchAndXSolver::OwnExplorer ) ,
-                int( BranchAndXSolver::PBeFS ) } ) {
+                int( BranchAndXSolver::SchemeExplorer ) } ) {
   bool differ = false;
   for( bool max : { false , true } )
    for( int p = 0 ; p < 2 ; ++p )
     differ |= order[ { false , t , max , p } ] !=
               order[ { true , t , max , p } ];
-  check( differ , std::string( t ? "PBeFS" : "own" ) +
+  check( differ , std::string( t ? "scheme" : "own" ) +
          ": the order does not depend on the estimates" );
   }
  }
@@ -1674,14 +1673,14 @@ void test_infeasible( void )
  }
 
 /*--------------------------------------------------------------------------*/
-/// the race of PBeFS [see vintPBeFSRace] before a scheme, by every
+/// the race of strategies [see vintBnXRace] before a scheme, by every
 /// strategy as the racer and with a race short enough to leave the scheme
 /// nodes to explore, in both senses; one worker only, hence one racer [see
 /// test_tree_explorer()]
 
 void test_race( void )
 {
- std::cout << "the race of PBeFS" << std::endl;
+ std::cout << "the race of strategies" << std::endl;
  const char * method[] = { "DFS" , "BFS" , "BestFS" , "BestFSDive" ,
                           "BestEstimate" };
  for( const std::string t : { "sequential" , "shared" , "selfsplit" } )
@@ -1689,11 +1688,11 @@ void test_race( void )
    for( int m = 0 ; m < 5 ; ++m ) {
     auto inst = make( max ? 11 : 7 , max );
     auto bnx = new_bnx();
-    set_int( bnx , "intTreeExplorer" , BranchAndXSolver::PBeFS );
-    set_str( bnx , "strPBeFSScheme" , t );
-    bnx->set_par( BranchAndXSolver::vintPBeFSRace ,
+    set_int( bnx , "intTreeExplorer" , BranchAndXSolver::SchemeExplorer );
+    set_str( bnx , "strBnXScheme" , t );
+    bnx->set_par( BranchAndXSolver::vintBnXRace ,
                   std::vector< int >{ m , BranchAndXSolver::BestFS } );
-    set_int( bnx , "intPBeFSRaceNodes" , 3 );
+    set_int( bnx , "intBnXRaceNodes" , 3 );
     inst.block->register_Solver( bnx );
     solve_and_check( bnx , inst , "race " + t + ", " + method[ m ] +
                      ( max ? ", max" : ", min" ) );
@@ -1707,14 +1706,14 @@ void test_race( void )
 /// leaves it found, with no more nodes than without it, one better than the
 /// optimum ends in kCutOff with no solution and the cutoff as the bound, and
 /// back to no cutoff the same Solver finds the optimum again; by the own
-/// exploration and by that of PBeFS
+/// exploration and by that of the schemes
 
 void test_cutoff( void )
 {
  std::cout << "cutoff" << std::endl;
  for( bool pb : { false , true } )
   for( bool max : { false , true } ) {
-   const std::string name = std::string( pb ? "PBeFS" : "own" ) +
+   const std::string name = std::string( pb ? "scheme" : "own" ) +
                             ( max ? ", max" : ", min" );
    const std::string par = max ? "dblLwCutOff" : "dblUpCutOff";
    const double none = max ? - INF : INF;
@@ -1724,7 +1723,7 @@ void test_cutoff( void )
    // the own exploration retains its tree, which a change of the cutoff
    // has to discard
    if( pb )
-    set_int( bnx , "intTreeExplorer" , BranchAndXSolver::PBeFS );
+    set_int( bnx , "intTreeExplorer" , BranchAndXSolver::SchemeExplorer );
    else
     set_int( bnx , "intReoptimize" , 1 );
    inst.block->register_Solver( bnx );
@@ -1938,18 +1937,18 @@ void test_worker_stats( void )
   return( std::stod( line.substr( at + key.size() + 2 ) ) );
   };
  for( int kind = 0 ; kind < 4 ; ++kind ) {
-  // serial, parallel depth-first, PBeFS by stealing, serial with no stats
+  // serial, parallel depth-first, scheme stealing, serial with no stats
   const int K = ( kind == 1 || kind == 2 ) ? 2 : 1;
   const std::string tag = "stats " + std::string(
    kind == 0 ? "serial" : kind == 1 ? "parallel DFS" :
-   kind == 2 ? "PBeFS stealing" : "intLogVerb 0" );
+   kind == 2 ? "scheme stealing" : "intLogVerb 0" );
   auto inst = make_copyable( 7 , false , 10 );
   auto bnx = new_bnx();
   if( kind == 1 )
    set_int( bnx , "intSolveMethod" , BranchAndXSolver::DFS );
   if( kind == 2 ) {
-   set_int( bnx , "intTreeExplorer" , BranchAndXSolver::PBeFS );
-   set_str( bnx , "strPBeFSScheme" , "stealing" );
+   set_int( bnx , "intTreeExplorer" , BranchAndXSolver::SchemeExplorer );
+   set_str( bnx , "strBnXScheme" , "stealing" );
    }
   set_int( bnx , "intMaxThread" , K );
   set_int( bnx , "intLogVerb" , kind == 3 ? 0 : 1 );
@@ -2712,7 +2711,7 @@ void test_parallel_no_copy( void )
 /// the Changes of the nodes, the BranchAndXSolver is not locked, and the
 /// next solve finds the optimum; at the root, at a child and deeper, by
 /// every strategy under both bounding protocols, in the re-seeding of a
-/// retained tree, and in the branch-and-bound of PBeFS
+/// retained tree, and in the branch-and-bound of the schemes
 
 void test_inner_exception( void )
 {
@@ -2781,16 +2780,16 @@ void test_inner_exception( void )
   destroy( inst );
   }
 
- // the branch-and-bound of PBeFS, one worker only [see
+ // the branch-and-bound of the schemes, one worker only [see
  // test_tree_explorer()]
  for( const std::string t : { "sequential" , "shared" , "stealing" } )
   for( int at : { 1 , 2 , 6 } ) {
-   const std::string name = "throw, PBeFS " + t + ", call " +
+   const std::string name = "throw, scheme " + t + ", call " +
                             std::to_string( at );
    auto inst = make( 7 , false );
    auto bnx = new_bnx( "InnerBSCfg-throw.txt" );
-   set_int( bnx , "intTreeExplorer" , BranchAndXSolver::PBeFS );
-   set_str( bnx , "strPBeFSScheme" , t );
+   set_int( bnx , "intTreeExplorer" , BranchAndXSolver::SchemeExplorer );
+   set_str( bnx , "strBnXScheme" , t );
    inst.block->register_Solver( bnx );
    throwing( bnx , inst , at , name );
    solve_and_check( bnx , inst , name + ", solved again" );
@@ -2816,12 +2815,12 @@ void test_parameters( void )
         "string parameter name round trip" );
  check( n_int == BranchAndXSolver::intLastBXSPar ,
         "number of int parameters" );
- const int d = BranchAndXSolver::dblPBeFSLocalityGap;
+ const int d = BranchAndXSolver::dblBnXLocalityGap;
  check( bnx->dbl_par_str2idx( bnx->dbl_par_idx2str( d ) ) == d ,
         "double parameter name round trip" );
  check( bnx->get_num_dbl_par() == BranchAndXSolver::dblLastBXSPar ,
         "number of double parameters" );
- const int vi = BranchAndXSolver::vintPBeFSRace;
+ const int vi = BranchAndXSolver::vintBnXRace;
  const int vs = BranchAndXSolver::vstrWorkerBlockSolverConfigurationFile;
  check( bnx->vint_par_str2idx( bnx->vint_par_idx2str( vi ) ) == vi ,
         "vector-of-int parameter name round trip" );
@@ -2838,14 +2837,14 @@ void test_parameters( void )
         "default intMaxNodes" );
  check( bnx->get_dflt_int_par( BranchAndXSolver::intTreeExplorer ) ==
         BranchAndXSolver::OwnExplorer , "default intTreeExplorer" );
- check( ( get_int( bnx , "intPBeFSLocality" ) == 0 ) &&
-        ( get_int( bnx , "intPBeFSLocalityScan" ) == 16 ) &&
-        ( get_int( bnx , "intPBeFSLocalityLockedScan" ) == 1 ) &&
-        ( get_int( bnx , "intPBeFSTiesByDepth" ) == 1 ) &&
-        ( get_dbl( bnx , "dblPBeFSLocalityGap" ) == 0.25 ) ,
-        "defaults of the locality of PBeFS" );
- check( get_int( bnx , "intPBeFSIncremental" ) == 0 ,
-        "default intPBeFSIncremental" );
+ check( ( get_int( bnx , "intBnXLocality" ) == 0 ) &&
+        ( get_int( bnx , "intBnXLocalityScan" ) == 16 ) &&
+        ( get_int( bnx , "intBnXLocalityLockedScan" ) == 1 ) &&
+        ( get_int( bnx , "intBnXTiesByDepth" ) == 1 ) &&
+        ( get_dbl( bnx , "dblBnXLocalityGap" ) == 0.25 ) ,
+        "defaults of the locality of the schemes" );
+ check( get_int( bnx , "intBnXIncremental" ) == 0 ,
+        "default intBnXIncremental" );
 
  // a ComputeConfig sets them by name, the double ones included
  ComputeConfig cc;
@@ -2855,11 +2854,11 @@ void test_parameters( void )
  cc.dbl_pars.push_back( { "dblMaxTime" , 12.5 } );
  cc.dbl_pars.push_back( { "dblRelAcc" , 1e-9 } );
  cc.dbl_pars.push_back( { "dblAbsAcc" , 1e-7 } );
- cc.dbl_pars.push_back( { "dblPBeFSLocalityGap" , 0.125 } );
- cc.int_pars.push_back( { "intPBeFSLocality" , 1 } );
+ cc.dbl_pars.push_back( { "dblBnXLocalityGap" , 0.125 } );
+ cc.int_pars.push_back( { "intBnXLocality" , 1 } );
  cc.str_pars.push_back( { "strNameOfBlockSolverConfigurationFile" ,
                           "InnerBSCfg-rounding.txt" } );
- cc.vint_pars.push_back( { "vintPBeFSRace" , { BranchAndXSolver::DFS ,
+ cc.vint_pars.push_back( { "vintBnXRace" , { BranchAndXSolver::DFS ,
                                               BranchAndXSolver::BestFS } } );
  cc.vstr_pars.push_back( { "vstrWorkerBlockSolverConfigurationFile" ,
                            { "" , "InnerBSCfg.txt" } } );
@@ -2877,15 +2876,15 @@ void test_parameters( void )
  check( get_dbl( bnx , "dblMaxTime" ) == 12.5 , "dblMaxTime by name" );
  check( get_dbl( bnx , "dblRelAcc" ) == 1e-9 , "dblRelAcc by name" );
  check( get_dbl( bnx , "dblAbsAcc" ) == 1e-7 , "dblAbsAcc by name" );
- check( get_dbl( bnx , "dblPBeFSLocalityGap" ) == 0.125 ,
-        "dblPBeFSLocalityGap by name" );
- check( get_int( bnx , "intPBeFSLocality" ) == 1 ,
-        "intPBeFSLocality by name" );
+ check( get_dbl( bnx , "dblBnXLocalityGap" ) == 0.125 ,
+        "dblBnXLocalityGap by name" );
+ check( get_int( bnx , "intBnXLocality" ) == 1 ,
+        "intBnXLocality by name" );
  check( get_str( bnx , "strNameOfBlockSolverConfigurationFile" ) ==
         "InnerBSCfg-rounding.txt" , "the BlockSolverConfig file by name" );
  check( bnx->get_vint_par( vi ) == std::vector< int >{
          BranchAndXSolver::DFS , BranchAndXSolver::BestFS } ,
-        "vintPBeFSRace by name" );
+        "vintBnXRace by name" );
  check( bnx->get_vstr_par( vs ) == std::vector< std::string >{
          "" , "InnerBSCfg.txt" } ,
         "vstrWorkerBlockSolverConfigurationFile by name" );
@@ -2910,8 +2909,8 @@ void test_parameters( void )
  check( refused( "intSolveMethod" , 9 ) , "intSolveMethod = 9 accepted" );
  check( refused( "intBoundingProtocol" , -1 ) ,
         "intBoundingProtocol = -1 accepted" );
- check( refused( "intPBeFSLocality" , 2 ) ,
-        "intPBeFSLocality = 2 accepted" );
+ check( refused( "intBnXLocality" , 2 ) ,
+        "intBnXLocality = 2 accepted" );
  bool negative = false;
  try {
   bnx->set_par( d , -1.0 );
@@ -2919,7 +2918,7 @@ void test_parameters( void )
  catch( std::invalid_argument & ) {
   negative = true;
   }
- check( negative , "dblPBeFSLocalityGap = -1 accepted" );
+ check( negative , "dblBnXLocalityGap = -1 accepted" );
 
  // a missing BlockSolverConfig file is refused
  bool thrown = false;
@@ -2959,9 +2958,9 @@ void test_parameters( void )
         "intSolveMethod after the reset" );
  check( get_dbl( bnx , "dblMaxTime" ) == INF , "dblMaxTime after the reset"
         );
- check( ( get_int( bnx , "intPBeFSLocality" ) == 0 ) &&
-        ( get_dbl( bnx , "dblPBeFSLocalityGap" ) == 0.25 ) ,
-        "the locality of PBeFS after the reset" );
+ check( ( get_int( bnx , "intBnXLocality" ) == 0 ) &&
+        ( get_dbl( bnx , "dblBnXLocalityGap" ) == 0.25 ) ,
+        "the locality of the schemes after the reset" );
  check( bnx->get_str_par( s ).empty() , "the file name after the reset" );
  check( bnx->get_vint_par( vi ).empty() && bnx->get_vstr_par( vs ).empty() ,
         "the vector parameters after the reset" );
@@ -3180,10 +3179,10 @@ void reweigh( Instance & inst , std::size_t i , double db , double fq )
 /*--------------------------------------------------------------------------*/
 /// sequences of Modification of the bounds and of the Objective between
 /// the compute(), by the own serial exploration and by the branch-and-bound
-/// of PBeFS, both keeping their tree [see intReoptimize and
-/// intPBeFSIncremental]: after each step the value of the re-solve is that
+/// of the schemes, both keeping their tree [see intReoptimize and
+/// intBnXIncremental]: after each step the value of the re-solve is that
 /// of a solve from scratch of the same problem, and the nodes evaluated by
-/// either are printed; with intPBeFSIncremental at 0, PBeFS keeps nothing
+/// either are printed; with intBnXIncremental at 0, the scheme keeps nothing
 
 void test_incremental( void )
 {
@@ -3213,10 +3212,10 @@ void test_incremental( void )
   { "nothing" , []( Instance & ) {} }
   };
 
- for( const std::string cfg : { "BXCfg-reopt.txt" , "BXCfg-reopt-pbefs.txt" ,
-                                "BXCfg-reopt-pbefs-sequential.txt" ,
-                                "BXCfg-reopt-pbefs-shared.txt" ,
-                                "BXCfg-reopt-pbefs-lazy.txt" } )
+ for( const std::string cfg : { "BXCfg-reopt.txt" , "BXCfg-reopt-scheme.txt" ,
+                                "BXCfg-reopt-scheme-sequential.txt" ,
+                                "BXCfg-reopt-scheme-shared.txt" ,
+                                "BXCfg-reopt-scheme-lazy.txt" } )
   for( bool max : { false , true } ) {
    auto kept = make( max ? 11 : 7 , max );
    auto scratch = make( max ? 11 : 7 , max );
@@ -3267,8 +3266,8 @@ void test_incremental( void )
     const bool ok = ( sk == Solver::kOK ) && ( ss == Solver::kOK ) &&
                     ( std::abs( vk - vs ) <=
                       tol * std::max( 1.0 , std::abs( vs ) ) );
-    // the leaves of the tree kept by PBeFS, those searched again and the
-    // tests that found a leaf not concerned by a change
+    // the leaves of the tree kept by the scheme, those searched again and
+    // the tests that found a leaf not concerned by a change
     const auto rep = static_cast< BranchAndXSolver * >( bk )
                                                    ->get_kept_tree_repair();
     if( k ) {
@@ -3296,10 +3295,10 @@ void test_incremental( void )
    destroy( scratch );
    }
 
- // intPBeFSIncremental at 0: the re-solve is from the root
+ // intBnXIncremental at 0: the re-solve is from the root
  auto off = make( 7 , false );
- auto bo = bnx_of( "BXCfg-reopt-pbefs.txt" );
- set_int( bo , "intPBeFSIncremental" , 0 );
+ auto bo = bnx_of( "BXCfg-reopt-scheme.txt" );
+ set_int( bo , "intBnXIncremental" , 0 );
  off.block->register_Solver( bo );
  bo->compute();
  tighten( off );
@@ -3308,10 +3307,10 @@ void test_incremental( void )
  no = BoxBase::n_compute - no;
  const auto & rep = static_cast< BranchAndXSolver * >( bo )
                                                 ->get_kept_tree_repair();
- std::cout << "  intPBeFSIncremental 0: nodes " << no << " leaves "
+ std::cout << "  intBnXIncremental 0: nodes " << no << " leaves "
            << rep.leaves << std::endl;
  check( ( so == Solver::kOK ) && ( rep.leaves == 0 ) && ( rep.seeds == 0 ) ,
-        "intPBeFSIncremental 0 has kept the tree of PBeFS" );
+        "intBnXIncremental 0 has kept the tree of the scheme" );
  destroy( off );
  }
 
@@ -3551,7 +3550,7 @@ int main( void )
   test_closed_form ,
   test_strategies ,
   test_tree_explorer ,
-  test_pbefs_locality ,
+  test_scheme_locality ,
   test_maximization ,
   test_best_estimate ,
   test_usable_partial_results ,

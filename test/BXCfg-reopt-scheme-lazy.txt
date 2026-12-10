@@ -1,13 +1,13 @@
 # - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
-# - - - - - - - - - - -   BXCfg-reopt-pbefs-lazy.txt  - - - - - - - - - - - -
+# - - - - - - - - - - - BXCfg-reopt-scheme-lazy.txt - - - - - - - - - - - - -
 #
-# The ComputeConfig of BXCfg-reopt-pbefs.txt with the lazy bounding protocol,
+# The ComputeConfig of BXCfg-reopt-scheme.txt with the lazy bounding protocol,
 # where the children are evaluated when they are extracted.
 #
 # - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 # - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 
-*BXCfg-reopt-pbefs.txt +
+*BXCfg-reopt-scheme.txt +
 
 1  # f_diff == 1 ==> only the entries below are changed
 
@@ -45,5 +45,5 @@ intBoundingProtocol 1  # lazy [see BoundingProtocol]
 *  # [none]
 
 # - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
-# - - - - - - - - - -   END BXCfg-reopt-pbefs-lazy.txt  - - - - - - - - - - -
+# - - - - - - - - - - END BXCfg-reopt-scheme-lazy.txt - - - - - - - - - - - -
 # - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
