@@ -129,6 +129,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- the parallel exploration copies a `Block` that gives no R3 copy of itself
+  (e.g., an `AbstractBlock` with no sub-`Block`) as an `AbstractBlock`
+  mirroring its abstract representation [see `AbstractBlock::mirror()`],
+  and throws only if the mirror misses something, which would make it a
+  relaxation of the `Block`
+
 - `intMaxThread` follows the convention of `ThinComputeInterface`: 1, the
   default, is the serial exploration, k > 1 the parallel one with k workers,
   as before, and 0 the parallel one with a worker per core, where it was

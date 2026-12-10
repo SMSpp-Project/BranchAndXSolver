@@ -66,6 +66,8 @@
 #include <typeinfo>
 #include <vector>
 
+#include "AbstractBlock.h"
+
 #include "BlockSolverConfig.h"
 
 #include "BranchingRule.h"
@@ -1756,9 +1758,11 @@ class BranchAndXSolver : public Solver {
 /*--------------------------------------------------------------------------*/
  /// an identical copy of f_Block, for a worker of the parallel exploration
  /** The copy is the R3 Block that f_Block gives with no Configuration [see
-  * Block::get_R3_Block()], with the weights of its Objective and of its
-  * Variable; a Block that gives none cannot be explored in parallel, and
-  * this throws. */
+  * Block::get_R3_Block()] or, if it gives none, an AbstractBlock mirroring
+  * its abstract representation [see AbstractBlock::mirror()], with the
+  * weights of its Objective and of its Variable; a Block that gives no copy
+  * and whose mirror misses something (and is therefore only a relaxation of
+  * it) cannot be explored in parallel, and this throws. */
 
  [[nodiscard]] Block * copy_of_Block( void ) const {
   static const std::string _prfx = "BranchAndXSolver::copy_of_Block: ";
@@ -1772,10 +1776,19 @@ class BranchAndXSolver : public Solver {
    throw( std::invalid_argument( _prfx + "the Block cannot be copied ("
                                  + e.what() + ")" + why ) );
    }
-  if( ! copy )
-   throw( std::invalid_argument( _prfx + "the Block gives no copy of "
-                                 "itself [see Block::get_R3_Block()]" +
-                                 why ) );
+  if( ! copy ) {
+   auto mirror = new AbstractBlock();
+   mirror->mirror( f_Block );
+   const auto & issues = mirror->get_mirror_issues();
+   if( ! issues.empty() ) {
+    const std::string first = issues.front();
+    delete mirror;
+    throw( std::invalid_argument( _prfx + "the Block gives no copy of "
+                                  "itself [see Block::get_R3_Block()], and "
+                                  "its mirror misses " + first + why ) );
+    }
+   copy = mirror;
+   }
   copy->set_objective_weight( f_Block->get_objective_weight() , eNoMod );
   copy->set_variable_weight( f_Block->get_variable_weight() , eNoMod );
   return( copy );
