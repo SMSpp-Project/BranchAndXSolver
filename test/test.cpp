@@ -2127,7 +2127,8 @@ void test_infinite_bound()
      inst.block->register_Solver( bnx );
      check( bnx->compute() == Solver::kInfeasible ,
 	    "infinite bound: the root is not found infeasible" );
-     check( bnx->get_evaluated_nodes() == 1 ,
+     check( static_cast< BranchAndXSolver * >( bnx )->get_evaluated_nodes()
+	    == 1 ,
 	    "infinite bound: the root is branched" );
      destroy( inst );
      }
