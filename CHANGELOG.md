@@ -176,7 +176,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - a `RelaxationSolver` that returns a bound of +Inf (-Inf when maximizing)
-  makes the node infeasible whatever its status: before, with no
+  and no solution makes the node infeasible whatever its status (with a
+  solution the certificate is contradictory, and still an error): before, with no
   incumbent yet, no cutoff pruned it and the node was branched, and a
   tree whose relaxations all proved their nodes empty only by the bound
   ran out of time instead of ending infeasible

@@ -2116,6 +2116,10 @@ void test_infinite_bound()
   for( int protocol : { 0 , 1 } )
    for( int threads : { 1 , 2 } )
     for( int method : { BranchAndXSolver::BestFS , BranchAndXSolver::DFS } ) {
+     // the parallel depth-first search copies the Block for its workers
+     // before the root, and the Block of these tests gives no copy
+     if( ( threads > 1 ) && ( method == BranchAndXSolver::DFS ) )
+      continue;
      Instance inst;
      inst.max = max;
      inst.data = { { 0.0 , 2.0 , max ? -1.0 : 1.0 , 0.0 } };

@@ -655,9 +655,10 @@ static int computeRelaxations(
 			    bool ran ) -> int {
   if( ! ran )
    return( status );  // No fresh certificate or solution to inspect.
-  // a bound of +Inf (-Inf when maximizing) proves the node empty whatever
-  // the status, and without an incumbent no cutoff would prune it
-  if( s && ( status < Solver::kError ) &&
+  // a bound of +Inf (-Inf when maximizing) with no solution proves the node
+  // empty whatever the status, and without an incumbent no cutoff would
+  // prune it; with a solution the certificate is contradictory [see below]
+  if( s && ( status < Solver::kError ) && ! rs->has_true_var_solution() &&
       ( minimizing ? s->get_lb() == Inf< double >()
 		   : s->get_ub() == - Inf< double >() ) )
    status = Solver::kInfeasible;
