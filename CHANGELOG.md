@@ -175,6 +175,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- a `RelaxationSolver` that returns a bound of +Inf (-Inf when maximizing)
+  makes the node infeasible whatever its status: before, with no
+  incumbent yet, no cutoff pruned it and the node was branched, and a
+  tree whose relaxations all proved their nodes empty only by the bound
+  ran out of time instead of ending infeasible
 - the serial runs of the tests of the checkpoint and of the resume give
   `intMaxThread` 1, which is the serial exploration since 0 means a worker
   per core: with 0 they ran in parallel, and the count of the nodes of a

@@ -697,6 +697,21 @@ class BoxNearBound : public BoxConstantPartial
  };
 SMSpp_insert_in_factory_cpp_0( BoxNearBound );
 
+/// a relaxation that proves every node empty only by its bound: it returns
+/// kOK with a bound of +Inf (-Inf when maximizing) and no solution
+class BoxInfiniteBound : public BoxConstantPartial
+{
+ public:
+ int compute( bool = true ) override { return( kOK ); }
+ OFValue get_lb() override { return( Inf< OFValue >() ); }
+ OFValue get_ub() override { return( - Inf< OFValue >() ); }
+ bool has_true_var_solution() override { return( false ); }
+
+ private:
+ SMSpp_insert_in_factory_h;
+ };
+SMSpp_insert_in_factory_cpp_0( BoxInfiniteBound );
+
 /// the relaxation of BoxRelaxation, whose bound is 5e-7 worse than its value
 /// at every node, the leaves included [see test_leaf_bound()]
 class BoxLeafBelow : public BoxRelaxation
@@ -2094,6 +2109,29 @@ void test_numeric_closure_bound()
   destroy(inst);
  }
 }
+
+void test_infinite_bound()
+{
+ for( bool max : { false , true } )
+  for( int protocol : { 0 , 1 } )
+   for( int threads : { 1 , 2 } )
+    for( int method : { BranchAndXSolver::BestFS , BranchAndXSolver::DFS } ) {
+     Instance inst;
+     inst.max = max;
+     inst.data = { { 0.0 , 2.0 , max ? -1.0 : 1.0 , 0.0 } };
+     build( inst );
+     auto bnx = new_bnx( "InnerBSCfg-infinite-bound.txt" );
+     set_int( bnx , "intBoundingProtocol" , protocol );
+     set_int( bnx , "intMaxThread" , threads );
+     set_int( bnx , "intSolveMethod" , method );
+     inst.block->register_Solver( bnx );
+     check( bnx->compute() == Solver::kInfeasible ,
+	    "infinite bound: the root is not found infeasible" );
+     check( bnx->get_evaluated_nodes() == 1 ,
+	    "infinite bound: the root is branched" );
+     destroy( inst );
+     }
+ }
 
 void test_partial_results()
 {
@@ -3582,6 +3620,7 @@ int main( void )
   test_bad_certificates ,
   test_bound_only_partial_results ,
   test_numeric_closure_bound ,
+  test_infinite_bound ,
   test_partial_results ,
   test_partial_status_range ,
   test_missing_partial_bound ,

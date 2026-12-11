@@ -198,6 +198,7 @@ The additional configurations, read from this directory, are:
 | [InnerBSCfg-log-failure.txt](InnerBSCfg-log-failure.txt) | Root and child failures must be logged without leaking the failed child. |
 | [InnerBSCfg-mixed-partial.txt](InnerBSCfg-mixed-partial.txt) | Usable and bound-only results are combined in either solver order, serially and in parallel. |
 | [InnerBSCfg-near-bound.txt](InnerBSCfg-near-bound.txt) | Closing within tolerance must retain the computed bound. |
+| [InnerBSCfg-infinite-bound.txt](InnerBSCfg-infinite-bound.txt) | A bound of +Inf (-Inf when maximizing) makes the root infeasible, even with no incumbent. |
 | [InnerBSCfg-parallel-partial.txt](InnerBSCfg-parallel-partial.txt) | Bound-only results retain their bounds and the first unresolved status. |
 | [InnerBSCfg-partial.txt](InnerBSCfg-partial.txt) | Return-code boundaries, missing bounds or solutions, sufficiently advanced results, and resumption. |
 | [InnerBSCfg-throw.txt](InnerBSCfg-throw.txt) | An inner Solver that throws, at the root or deeper, serially, in the re-seeding of a retained tree and in PBeFS, must leave none of the Changes of the nodes on the `Block`, and the next solve must find the optimum. |

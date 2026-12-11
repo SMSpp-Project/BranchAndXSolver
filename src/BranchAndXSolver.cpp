@@ -655,6 +655,12 @@ static int computeRelaxations(
 			    bool ran ) -> int {
   if( ! ran )
    return( status );  // No fresh certificate or solution to inspect.
+  // a bound of +Inf (-Inf when maximizing) proves the node empty whatever
+  // the status, and without an incumbent no cutoff would prune it
+  if( s && ( status < Solver::kError ) &&
+      ( minimizing ? s->get_lb() == Inf< double >()
+		   : s->get_ub() == - Inf< double >() ) )
+   status = Solver::kInfeasible;
   if( status == Solver::kInfeasible ) {
    currentNode->set_infeasible( true );
    currentNode->set_bound( minimizing ? Inf< double >() : -Inf< double >() );
