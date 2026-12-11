@@ -2718,7 +2718,8 @@ void test_checkpoint( void )
  }
 
 /*--------------------------------------------------------------------------*/
-/// a parallel exploration of a Block that gives no copy of itself
+/// a parallel exploration of a Block that gives no copy of itself: each
+/// worker explores an AbstractBlock mirroring it, and the optimum is found
 
 void test_parallel_no_copy( void )
 {
@@ -2728,14 +2729,7 @@ void test_parallel_no_copy( void )
  set_int( bnx , "intSolveMethod" , BranchAndXSolver::DFS );
  set_int( bnx , "intMaxThread" , 2 );
  inst.block->register_Solver( bnx );
- bool refused = false;
- try {
-  bnx->compute();
-  }
- catch( std::invalid_argument & ) {
-  refused = true;
-  }
- check( refused , "a parallel exploration with no copy of the Block" );
+ solve_and_check( bnx , inst , "parallel solve on the mirror of the Block" );
  bool unlocked = false;
  std::thread probe( [ & ] {
   unlocked = bnx->try_lock();
@@ -2743,9 +2737,7 @@ void test_parallel_no_copy( void )
    bnx->unlock();
   } );
  probe.join();
- check( unlocked , "no-copy exception: Solver left locked" );
- set_int( bnx , "intMaxThread" , 1 );
- solve_and_check( bnx , inst , "serial solve after no-copy exception" );
+ check( unlocked , "parallel solve on the mirror: Solver left locked" );
  destroy( inst );
  }
 
