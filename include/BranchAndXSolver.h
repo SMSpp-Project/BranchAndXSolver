@@ -551,6 +551,23 @@ class BranchAndXSolver : public Solver {
   }
 
 /*--------------------------------------------------------------------------*/
+ /// set the log stream, also of the inner Solver of the Block
+ /** Sets the log stream of the BranchAndXSolver, and gives it to the inner
+  * Solver that it has created out of the BlockSolverConfig on its Block,
+  * and to those it will create there, so that what each of them writes
+  * (say, the time that a relaxation spends in each part of a node) comes
+  * out together with the line of the node. The inner Solver of the copies
+  * of the Block of a parallel exploration [see createWorkerSolvers()] are
+  * not given it; those of the Block, which the first worker drives, write
+  * in it while the others write their own lines. */
+
+ void set_log( std::ostream * log_stream = nullptr ) override {
+  Solver::set_log( log_stream );
+  for( auto slvr : v_created )
+   slvr->set_log( log_stream );
+  }
+
+/*--------------------------------------------------------------------------*/
 
  using Solver::set_par;  // restore the hidden overloaded methods
 
@@ -1806,6 +1823,8 @@ class BranchAndXSolver : public Solver {
    if( auto cfg = configurationRS->get_SolverConfig( i ) )
     slvr->set_ComputeConfig( cfg );
    slvr->set_Block( f_Block );
+   if( f_log )
+    slvr->set_log( f_log );
    v_created.push_back( slvr );
    // the traits are discovered on the Solver by cross-cast [see
    // ChangeSolver.h] and kept alongside the Solver personality

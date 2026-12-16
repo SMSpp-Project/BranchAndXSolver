@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `BranchAndXSolver::set_log()` gives the log stream also to the inner
+  `Solver` it creates on its `Block` out of the `BlockSolverConfig`, so
+  that what a relaxation writes (say, the `PPHSTAT` lines of
+  `LagrangianDualRelaxationSolver` with the time of each part of a node)
+  comes out with the line of the node; those of the copies of the `Block`
+  of a parallel exploration are not given it
+
 - with `intLogVerb` >= 1, which `BranchAndXSolver` now stores, the log of
   `compute()` ends with what the exploration has done
   (`BranchAndXSolver::ExploreStats`): one line for the serial one, or one
