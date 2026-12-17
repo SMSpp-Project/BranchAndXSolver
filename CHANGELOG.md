@@ -136,6 +136,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- the Doxygen of `dblPBeFSLocalityGap` gives the window of the selection by
+  locality as a formula
+
+- the class Doxygen of `BranchAndXSolver` states the covering of the
+  children that the code requires of a branching (the part of the node
+  better than the incumbent, not a partition), the bound inherited from the
+  father and the rule choosing the relaxation that branches the node
+
 - the parallel exploration copies a `Block` that gives no R3 copy of itself
   (e.g., an `AbstractBlock` with no sub-`Block`) as an `AbstractBlock`
   mirroring its abstract representation [see `AbstractBlock::mirror()`],

@@ -130,10 +130,17 @@ namespace SMSpp_di_unipi_it
  *  \f]
  * which is what makes a branching decision touching several things at once
  * a Change like any other, and the round trip down and up a subtree exact.
- * Since the Changes of the children of a node partition its subproblem
- * (the RelaxationSolver must ensure that \f$ X_\nu = \bigcup_i
- * X_{\nu c_i} \f$ for those returned by branch()), the leaves of any cut
- * through the tree partition \f$ X \f$, and no feasible solution is lost.
+ * The RelaxationSolver must ensure that the children it returns by
+ * branch() when the incumbent is \f$ \bar{z} \f$ cover the part of the
+ * node that may improve on it, i.e.,
+ *  \f[
+ *    \{ x \in X_\nu : f(x) > \bar{z} \} \subseteq \bigcup_i X_{\nu c_i} \;,
+ *  \f]
+ * which holds in particular when they partition \f$ X_\nu \f$, and which
+ * allows a branching to fold in the local fixings that depend on the
+ * incumbent [see GlobalInformation::str_LocalFixingAllowed]; hence, the
+ * leaves of any cut through the tree cover the solutions better than the
+ * incumbent, and no such solution is lost.
  *
  * \par Moving along the tree.
  * One :ChangeSolver visits many nodes without being rebuilt: it is moved
@@ -184,12 +191,16 @@ namespace SMSpp_di_unipi_it
  * of value \f$ \underline{z}_R \f$, and zero or more plain :ChangeSolver
  * \f$ \mathcal{H} \f$, the primal heuristics, each giving only a feasible
  * solution \f$ x_H \f$ and never a bound. The bound of the node is the
- * tightest of those of the relaxations,
+ * tightest among that of its father, valid for the child as well, and
+ * those of the relaxations,
  *  \f[
- *    D( \nu ) = \min \{ D_R( \nu ) : R \in \mathcal{R} \}
+ *    D( \nu ) = \min \{ D( p( \nu ) ) \,,\,
+ *                     \min \{ D_R( \nu ) : R \in \mathcal{R} \} \}
  *  \f]
- * (the max for minimization), and the relaxation attaining it is the one
- * that branches the node; the incumbent is updated with the best solution
+ * (the max for minimization). Among the relaxations that may branch the
+ * node, taken in the order of the BlockSolverConfig, the one that branches
+ * it is the last whose bound has strictly improved \f$ D( \nu ) \f$, or
+ * the first if none has. The incumbent is updated with the best solution
  * found by any Solver of the node,
  *  \f[
  *    \bar{z} \leftarrow \max \{ \bar{z} \,,\,
@@ -233,7 +244,9 @@ namespace SMSpp_di_unipi_it
  * intThreadForDifferentSolvers], the compute() of the several relaxations
  * and heuristics are run concurrently while the reduction of their results
  * (incumbent, tightest bound, pruning) stays serial, and therefore the
- * outcome is the same as that of the serial code. Of course, the first kind
+ * outcome is that of the serial code, but for a node found empty by one
+ * relaxation, which is fenced without using the true solutions of the
+ * others. Of course, the first kind
  * is subject to the usual anomalies of parallel Branch-and-Bound: a worker
  * finding a good incumbent early may let the others prune subtrees that the
  * sequential search would enter (and vice versa), hence speedups may be
@@ -589,12 +602,13 @@ class BranchAndXSolver : public Solver {
   *   the inner Solver are run on a node.
   *
   * - intThreadForDifferentSolvers [1]: maximum number of threads used to
-  *   evaluate the (multiple) inner Solver at each node in parallel [see
-  *   computeRelaxationsParallel() / computeHeuristicParallel()]; 1 = serial.
-  *   It only pays when several (expensive) relaxations / heuristics are
-  *   attached: their compute() is run concurrently and the results reduced
-  *   exactly as in the serial path. Active in all the (serial-tree)
-  *   explorations: depth-, breadth- and best-first.
+  *   evaluate the (multiple) inner Solver at each node in parallel; 1 =
+  *   serial. It only pays when several (expensive) relaxations / heuristics
+  *   are attached: their compute() is run concurrently and the results
+  *   reduced in the order of the serial path, which gives its outcome but
+  *   for a node found empty by one relaxation, fenced without using the
+  *   true solutions of the others. Active in all the (serial-tree)
+  *   explorations but for an eager root, which is evaluated serially.
   *
   * - intMaxNodes [no limit]: the budget of tree nodes a solve may explore;
   *   <= 0 means no limit. It is the enumerative counterpart of the inherited
@@ -812,7 +826,14 @@ class BranchAndXSolver : public Solver {
   *
   * - dblPBeFSLocalityGap [0.25]: the width of the window of the selection
   *   by locality of PBeFS [see intPBeFSLocality], as a fraction of the gap
-  *   between the incumbent and the best bound of the open nodes; 0, and
+  *   between the incumbent and the best bound of the open nodes: with the
+  *   notation of the class (maximization), the width \f$ g \f$ and
+  *   \f$ D^{\max} = \max_{\nu \in \mathcal{O}} D( \nu ) \f$, the window
+  *   is that of the open nodes with
+  *   \f[
+  *    D( \nu ) \geq D^{\max} - g \, ( D^{\max} - \bar{z} )
+  *   \f]
+  *   (reversed for minimization); 0, and
   *   any value while there is no incumbent, leaves only the nodes of the
   *   best bound, whose ties go by the Changes. A negative value throws
   *   std::invalid_argument. */
