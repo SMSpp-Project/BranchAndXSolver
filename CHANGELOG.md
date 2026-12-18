@@ -196,6 +196,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- a `RelaxationSolver` that returns `kInfeasible` with no bound (-Inf
+  from `get_lb()` when minimizing, +Inf from `get_ub()` when maximizing)
+  and no solution has failed, and the evaluation of the node is an error:
+  before, the node was fenced as infeasible, or as beyond the cutoff when
+  there was an incumbent, which is what a `LagrangianDualRelaxationSolver`
+  whose inner `BundleSolver` declares its first master unbounded when
+  given a finite cutoff (`MP unbounded` at the first iteration, with no
+  evaluation) made of every node that a worker of a parallel exploration
+  took after the root, all of them closed in 1 iteration, and the solve
+  ended with `kOK` and the incumbent of the root as optimal (1.18084e10
+  against an optimum of 1.03146e10 on a unit commitment with 8 workers of
+  PBeFS), or, serially with `dblUpCutOff` set above the optimum, with
+  `kCutOff` and a lower bound beyond the optimum
+- an evaluation that fails in the branch-and-bound of PBeFS is reported to
+  it as an error (`PB::BasicEvaluation::error`), which stops the search,
+  and `compute()` returns the status of the failure with the incumbent
+  found so far and no bound: before, the node was given to PBeFS as
+  infeasible, the search went on, and only the status of the solve said
+  that something had failed; a child of the eager protocol whose
+  evaluation fails is given to the search with the bound of its parent,
+  rather than dropped
+- the copies of the `Block` that the workers of a parallel exploration
+  evaluate their nodes on (`get_R3_Block()` with no `Configuration`) are
+  given the `BlockConfig` of the `Block` and of its sub-`Block` at any
+  depth (`OCRBlockConfig::get_right_BlockConfig()`), before their
+  abstract representation is generated: before, they had the default
+  formulation, e.g., the `ThermalUnitBlock` of a `UCBlock` configured to
+  have the reserve terms in their `Objective` had none in the copies, and
+  their `Variable` and `Objective` could differ from those that the
+  `Change` of the nodes are about
+- a solve whose nodes set aside unresolved include one whose evaluation has
+  run out of time returns `kStopTime`, also when the search ends before
+  the deadline, and an inner `Solver` given the time left, smaller than
+  its own `dblMaxTime`, that returns `kLowPrecision` after at least half
+  of it has run out of time (a `Solver` keeping up to half of its time for
+  a last step returns before the deadline): before, the same kind of run
+  ended with `kStopTime` or `kLowPrecision` depending on whether the last
+  nodes were set aside after the deadline or a few seconds before it
 - a `RelaxationSolver` that returns a bound of +Inf (-Inf when maximizing)
   and no solution makes the node infeasible whatever its status (with a
   solution the certificate is contradictory, and still an error): before, with no

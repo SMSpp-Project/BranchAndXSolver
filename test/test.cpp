@@ -712,6 +712,35 @@ class BoxInfiniteBound : public BoxConstantPartial
  };
 SMSpp_insert_in_factory_cpp_0( BoxInfiniteBound );
 
+/// a relaxation that, after its first root_calls compute(), returns
+/// kInfeasible with no bound (-Inf, +Inf when maximizing) and no solution,
+/// which proves nothing [see test_no_proof()]
+class BoxNoProof : public BoxRelaxation
+{
+ public:
+ int compute( bool changedvars = true ) override {
+  f_fail = ( calls++ >= root_calls );
+  return( f_fail ? int( kInfeasible )
+                 : BoxRelaxation::compute( changedvars ) );
+  }
+ OFValue get_lb() override {
+  return( f_fail ? - Inf< OFValue >() : BoxRelaxation::get_lb() );
+  }
+ OFValue get_ub() override {
+  return( f_fail ? Inf< OFValue >() : BoxRelaxation::get_ub() );
+  }
+ bool has_true_var_solution() override {
+  return( ( ! f_fail ) && BoxRelaxation::has_true_var_solution() );
+  }
+ static inline int root_calls = 0;  ///< the compute() that do not fail
+
+ private:
+ int calls = 0;
+ bool f_fail = false;
+ SMSpp_insert_in_factory_h;
+ };
+SMSpp_insert_in_factory_cpp_0( BoxNoProof );
+
 /// the relaxation of BoxRelaxation, whose bound is 5e-7 worse than its value
 /// at every node, the leaves included [see test_leaf_bound()]
 class BoxLeafBelow : public BoxRelaxation
@@ -2136,6 +2165,47 @@ void test_infinite_bound()
 	    "infinite bound: the root is branched" );
      destroy( inst );
      }
+ }
+
+/// a relaxation returning kInfeasible with no bound and no solution proves
+/// nothing: whether at the root or below it, the solve ends with kError
+/// rather than finding the node empty, or beyond the incumbent, in the
+/// serial explorations and in the branch-and-bound of PBeFS, which then
+/// gives no bound
+
+void test_no_proof()
+{
+ std::cout << "kInfeasible with no bound" << std::endl;
+ for( bool max : { false , true } )
+  for( int root : { 0 , 1 } )
+   for( int protocol : { 0 , 1 } )
+    for( const std::string & scheme : { "" , "sequential" , "shared" } ) {
+     Instance inst;
+     inst.max = max;
+     inst.data = random_data( 7 , max , 3 );
+     build( inst );
+     BoxNoProof::root_calls = root;
+     auto bnx = new_bnx( "InnerBSCfg-no-proof.txt" );
+     set_int( bnx , "intBoundingProtocol" , protocol );
+     set_int( bnx , "intSolveMethod" , BranchAndXSolver::BestFS );
+     set_int( bnx , "intMaxThread" , 1 );
+     if( ! scheme.empty() ) {
+      set_int( bnx , "intTreeExplorer" , BranchAndXSolver::PBeFS );
+      set_str( bnx , "strPBeFSScheme" , scheme );
+      }
+     inst.block->register_Solver( bnx );
+     const std::string tag = std::string( "no proof, " ) +
+                             ( max ? "max" : "min" ) +
+                             ( root ? ", below the root" : ", root" ) +
+                             ( protocol ? ", lazy" : ", eager" ) +
+                             ( scheme.empty() ? ", own" : ", " + scheme );
+     check( bnx->compute() == Solver::kError , tag + ": not kError" );
+     if( ! scheme.empty() )
+      check( max ? bnx->get_ub() == INF : bnx->get_lb() == -INF ,
+             tag + ": a bound is given" );
+     destroy( inst );
+     }
+ BoxNoProof::root_calls = 0;
  }
 
 void test_partial_results()
@@ -3618,6 +3688,7 @@ int main( void )
   test_bound_only_partial_results ,
   test_numeric_closure_bound ,
   test_infinite_bound ,
+  test_no_proof ,
   test_partial_results ,
   test_partial_status_range ,
   test_missing_partial_bound ,

@@ -267,10 +267,20 @@ static double seconds_since( std::chrono::steady_clock::time_point t )
 /// the ExploreStats of the log, as BranchAndXSolver::ExploreStats
 using ExploreStats = BranchAndXSolver::ExploreStats;
 
+/// whether a Solver run by this thread since the last reset has been
+/// stopped by the time budget of the solve [see compute_by()]
+static thread_local bool t_timeStop = false;
+
 /// run the compute() of \p s within the time left before \p deadline
 /** The dblMaxTime of \p s is the smallest between its own and the time
  * left, and it gets its own back after; with no time left \p s is not run,
- * \p ran is set to false and the result is kStopTime. */
+ * \p ran is set to false and the result is kStopTime. When the time left
+ * is the smaller, a kLowPrecision returned after at least half of it sets
+ * t_timeStop: \p s has been stopped short of its accuracy by the time
+ * budget of the solve (also when it keeps up to half of its dblMaxTime for
+ * a last step, and hence returns before the deadline), which the
+ * evaluation of the node then tells [see evaluateNode()]; the result is
+ * that of \p s, which says how the node can be used. */
 
 static int compute_by( Solver * s , const Deadline deadline , bool & ran )
 {
@@ -287,6 +297,7 @@ static int compute_by( Solver * s , const Deadline deadline , bool & ran )
  if( own <= left )
   return( s->compute() );
  s->set_par( Solver::dblMaxTime , left );
+ const auto start = std::chrono::steady_clock::now();
  int z;
  try {
   z = s->compute();
@@ -296,6 +307,8 @@ static int compute_by( Solver * s , const Deadline deadline , bool & ran )
   throw;
   }
  s->set_par( Solver::dblMaxTime , own );
+ if( ( z == Solver::kLowPrecision ) && ( seconds_since( start ) >= left / 2 ) )
+  t_timeStop = true;
  return( z );
  }
 
@@ -655,6 +668,14 @@ static int computeRelaxations(
 			    bool ran ) -> int {
   if( ! ran )
    return( status );  // No fresh certificate or solution to inspect.
+  // kInfeasible with no bound at all [see Solver::get_lb()] proves nothing
+  // (e.g., an inner Solver that has failed at its first iteration): the
+  // node is not fenced, and the evaluation has failed
+  if( s && ( status == Solver::kInfeasible ) &&
+      ! rs->has_true_var_solution() &&
+      ( minimizing ? s->get_lb() == - Inf< double >()
+		   : s->get_ub() == Inf< double >() ) )
+   return( Solver::kError );
   // a bound of +Inf (-Inf when maximizing) with no solution proves the node
   // empty whatever the status, and without an incumbent no cutoff would
   // prune it; with a solution the certificate is contradictory [see below]
@@ -889,6 +910,7 @@ static bool computeAllParallel( const std::vector< SolverPtr > & slvrs ,
  const int K = std::max( 1 , std::min( maxThreads , n ) );
  std::atomic< int > next( 0 );
  std::atomic< bool > infeasible( false );
+ std::atomic< bool > timed( false );       // t_timeStop of any thread
  // the first exception of a Solver, given to the caller once all are done
  std::exception_ptr error;
  std::mutex errorMutex;
@@ -908,6 +930,8 @@ static bool computeAllParallel( const std::vector< SolverPtr > & slvrs ,
    ran[ i ] = r;
    if( zs[ i ] == Solver::kInfeasible )
     infeasible.store( true , std::memory_order_relaxed );
+   if( t_timeStop )
+    timed.store( true , std::memory_order_relaxed );
    }
   };
  std::vector< std::thread > pool;
@@ -917,6 +941,8 @@ static bool computeAllParallel( const std::vector< SolverPtr > & slvrs ,
  work();                       // the calling thread is a worker too
  for( auto & th : pool )
   th.join();
+ if( timed.load() )
+  t_timeStop = true;
  if( error )
   std::rethrow_exception( error );
  return( infeasible.load() );
@@ -1003,6 +1029,13 @@ static int evaluateNode(
  node->initializeBound( minimizing );
  node->set_bound( inherited );
  node->set_evaluated( true );
+ t_timeStop = false;
+ // a node that a Solver stopped by the time budget leaves unresolved is
+ // so because of the budget [see compute_by()]
+ const auto timed = []( int z ) {
+  return( ( z == Solver::kLowPrecision ) && t_timeStop
+          ? int( Solver::kStopTime ) : z );
+  };
 
  // computeRelaxations() / computeHeuristic() dispatch internally on
  // nThreads: a worker of the parallel tree exploration (incumbentMutex set)
@@ -1014,11 +1047,11 @@ static int evaluateNode(
                                absAcc , nThreads , incumbentMutex , certs ,
                                iters );
  if( ( res != Solver::kOK ) || toPrune )
-  return( res );
+  return( timed( res ) );
 
- return( computeHeuristic( heuristic , node , minimizing , bestBound ,
-                           bestSol , incumbentCell , deadline , toPrune ,
-                           nThreads , incumbentMutex ) );
+ return( timed( computeHeuristic( heuristic , node , minimizing , bestBound ,
+                                  bestSol , incumbentCell , deadline ,
+                                  toPrune , nThreads , incumbentMutex ) ) );
  }
 
 /*--------------------------------------------------------------------------*/
@@ -1229,6 +1262,8 @@ struct BXLink {
  bool pruned = false;                           ///< infeasible or fenced
  /// infeasible with no cutoff, hence whatever the incumbent
  bool infeasible = false;
+ /// the status of its evaluation if it has failed, kOK otherwise
+ int failed = Solver::kOK;
  std::vector< std::shared_ptr< Change > > branches;  ///< to the children
  std::vector< double > estimates;               ///< of the children, if any
  /// the value of the feasible solution its evaluation has found, in the
@@ -1286,6 +1321,7 @@ struct BXNode {
   c->evaluated = l->evaluated;
   c->pruned = l->pruned;
   c->infeasible = l->infeasible;
+  c->failed = l->failed;
   c->branches = l->branches;
   c->estimates = l->estimates;
   c->found = l->found;
@@ -1400,6 +1436,8 @@ struct BXContext {
  std::atomic< long > & evaluated;
  /// the bounds of the nodes set aside unresolved, under unresolvedMutex
  std::vector< double > unresolved;
+ /// one has been set aside as its evaluation ran out of time
+ std::atomic< bool > outOfTime{ false };
  std::mutex unresolvedMutex;             ///< of unresolved
  std::vector< Relaxations * > relaxation;  ///< of each worker
  std::vector< Heuristics * > heuristic;    ///< of each worker
@@ -1474,11 +1512,17 @@ class BXWorker {
   }
 
  /// the evaluation of the node n, done now unless already done, whose
- /// feasible value is the one found by the node
+ /// feasible value is the one found by the node; one that has failed is
+ /// an error, which stops the search [see PB::BasicEvaluation::error]
  PB::Evaluation evaluate( BXNode & n ) {
   if( ! n->evaluated )
    evaluate_here( n.p );
   PB::Evaluation e;
+  if( n->failed != Solver::kOK ) {
+   e.error = true;
+   e.error_code = n->failed;
+   return( e );
+   }
   e.bound = f_c.sign() * n->bound;
   e.infeasible = n->pruned && std::isnan( n->found ) &&
                  ( n->infeasible || ( ! f_c.keep ) );
@@ -1507,7 +1551,9 @@ class BXWorker {
     k->estimate = n->estimates[ i ];
    if( f_c.eager ) {
     evaluate_here( k );
-    if( k->pruned && std::isnan( k->found ) && ( ! f_c.keep ) )
+    // a failed one is given, for the search to stop at it [see evaluate()]
+    if( k->pruned && std::isnan( k->found ) && ( ! f_c.keep ) &&
+        ( k->failed == Solver::kOK ) )
      continue;
     }
    kids.push_back( std::move( k ) );
@@ -1551,6 +1597,7 @@ class BXWorker {
   n->solution.reset();
   // the cutoff that the relaxations are given [see computeRelaxations()]
   const double cut = f_best;
+  const double inherited = n->bound;
   DFSNode tmp( nullptr );
   tmp.set_bound( n->bound );
   // a node with no undo Change is the root to the evaluation, which tells
@@ -1587,6 +1634,8 @@ class BXWorker {
     std::lock_guard< std::mutex > guard( f_c.unresolvedMutex );
     f_c.unresolved.push_back( n->bound );
     }
+   if( res == Solver::kStopTime )
+    f_c.outOfTime.store( true , std::memory_order_relaxed );
    n->pruned = true;
    return;
    }
@@ -1596,6 +1645,10 @@ class BXWorker {
    if( ( res != Solver::kInfeasible ) || n->change ) {
     int ok = Solver::kOK;
     f_c.error.compare_exchange_strong( ok , res );
+    // the bound it had, as the failed evaluation proves none, so that the
+    // search reaches it rather than pruning it
+    n->failed = res;
+    n->bound = inherited;
     }
    n->pruned = true;
    n->infeasible = ( res == Solver::kInfeasible ) &&
@@ -1860,6 +1913,7 @@ void stale( BXLink & n , bool minimizing )
  n.evaluated = false;
  n.pruned = false;
  n.infeasible = false;
+ n.failed = Solver::kOK;
  n.bound = minimizing ? - Inf< double >() : Inf< double >();
  n.branches.clear();
  n.estimates.clear();
@@ -4258,11 +4312,8 @@ int BranchAndXSolver::PBeFSSolve( std::mutex & globalMutex , int K )
   };
  const auto s = search();
 
- if( c.error.load() != kOK ) {
-  f_pbefsTree.reset();
-  return( c.error.load() );
-  }
- // the solution is that of the incumbent node
+ // the solution is that of the incumbent node, also when an evaluation has
+ // failed and the search has stopped there, with no bound [see compute()]
  if( s.node && ( *s.node )->solution ) {
   // the value of the search, which the incumbent kept by a re-solve may
   // have been given again [see revalue()]
@@ -4270,6 +4321,10 @@ int BranchAndXSolver::PBeFSSolve( std::mutex & globalMutex , int K )
   f_incumbentCell->store( bestBound );
   delete bestSolution;
   bestSolution = ( *s.node )->solution.release();
+  }
+ if( ( c.error.load() != kOK ) || ( s.status == PB::BBStatus::aborted ) ) {
+  f_pbefsTree.reset();
+  return( c.error.load() != kOK ? c.error.load() : int( kError ) );
   }
  // the nodes set aside unresolved bound what is left, as the open ones do
  // [see add_unresolved_bounds()]
@@ -4286,8 +4341,12 @@ int BranchAndXSolver::PBeFSSolve( std::mutex & globalMutex , int K )
    return( kStopTime );
   default:
    f_open_bound = minimizing ? Inf< double >() : - Inf< double >();
+   // more time could resolve what is left if a node has been set aside by
+   // a time limit [see compute_by()], even if the search has ended before
+   // the deadline [see Solver::kStopTime and Solver::kLowPrecision]
    if( add_unresolved_bounds( minimizing ) )
-    return( out_of_time() ? kStopTime : kLowPrecision );
+    return( out_of_time() || c.outOfTime.load() ? kStopTime
+                                                : kLowPrecision );
    return( kOK );
   }
  }  // end( BranchAndXSolver::PBeFSSolve )

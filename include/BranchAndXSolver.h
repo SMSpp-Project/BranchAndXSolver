@@ -74,6 +74,8 @@
 
 #include "ChangeSolver.h"
 
+#include "RBlockConfig.h"
+
 #include "Solution.h"
 
 /*--------------------------------------------------------------------------*/
@@ -179,9 +181,16 @@ namespace SMSpp_di_unipi_it
  * be fenced by its bound is set aside: the exploration goes on
  * with the other nodes, and its bound enters that of the whole solve as the
  * bound of an open node does. If, at the end, some node so set aside can
- * still improve the incumbent, compute() reports the status of the first
- * unresolved node, without priority among the partial statuses; a relaxation
- * returning kError still stops the whole solve.
+ * still improve the incumbent, compute() reports kStopTime if one of them
+ * has been set aside as its evaluation ran out of time, which is also the
+ * case of an inner Solver given the time left, smaller than its own
+ * dblMaxTime, that returns kLowPrecision after at least half of it (more
+ * time could resolve the node), and the status of the first one
+ * otherwise; a relaxation returning kError still stops the whole solve, as
+ * does one returning kInfeasible with no bound (\f$ -\infty \f$ for a
+ * minimization, \f$ +\infty \f$ for a maximization), which proves
+ * nothing: the node is not fenced, and compute() returns kError, with the
+ * incumbent found so far and no bound [see Solver::get_lb()].
  *
  * \par The Solver of a node.
  * A node is evaluated by a set of inner Solver, all described by the
@@ -1800,7 +1809,13 @@ class BranchAndXSolver : public Solver {
   * its abstract representation [see AbstractBlock::mirror()], with the
   * weights of its Objective and of its Variable; a Block that gives no copy
   * and whose mirror misses something (and is therefore only a relaxation of
-  * it) cannot be explored in parallel, and this throws. */
+  * it) cannot be explored in parallel, and this throws. The R3 Block is
+  * built out of the data of f_Block, with no BlockConfig: it is given those
+  * of f_Block and of its sub-Block, at any depth [see
+  * OCRBlockConfig::get_right_BlockConfig()], before anything generates its
+  * abstract representation, so that its formulation is that of f_Block
+  * (e.g., the same Variable, which the Changes identify by their
+  * AbstractPath, and the same Objective); the mirror already has it. */
 
  [[nodiscard]] Block * copy_of_Block( void ) const {
   static const std::string _prfx = "BranchAndXSolver::copy_of_Block: ";
@@ -1826,6 +1841,12 @@ class BranchAndXSolver : public Solver {
                                   "its mirror misses " + first + why ) );
     }
    copy = mirror;
+   }
+  else {        // the data of f_Block, but not yet its BlockConfig
+   std::unique_ptr< BlockConfig > bc(
+                          OCRBlockConfig::get_right_BlockConfig( f_Block ) );
+   if( bc )
+    bc->apply( copy );
    }
   copy->set_objective_weight( f_Block->get_objective_weight() , eNoMod );
   copy->set_variable_weight( f_Block->get_variable_weight() , eNoMod );
@@ -2368,8 +2389,9 @@ class BranchAndXSolver : public Solver {
   }
  int f_unresolved_status = Solver::kLowPrecision;
  void record_unresolved( double bound , int status ) {
-  // Report the first unresolved node; there is no priority among statuses.
-  if( v_unresolved.empty() )
+  // that of the first node, unless a later one has run out of time, which
+  // is then why the solve has not resolved them [see compute_by()]
+  if( v_unresolved.empty() || ( status == Solver::kStopTime ) )
    f_unresolved_status = status;
   v_unresolved.push_back( bound );
   }
