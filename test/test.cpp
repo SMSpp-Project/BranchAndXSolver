@@ -697,6 +697,50 @@ class BoxNearBound : public BoxConstantPartial
  };
 SMSpp_insert_in_factory_cpp_0( BoxNearBound );
 
+/// a relaxation that proves every node empty only by its bound: it returns
+/// kOK with a bound of +Inf (-Inf when maximizing) and no solution
+class BoxInfiniteBound : public BoxConstantPartial
+{
+ public:
+ int compute( bool = true ) override { return( kOK ); }
+ OFValue get_lb() override { return( Inf< OFValue >() ); }
+ OFValue get_ub() override { return( - Inf< OFValue >() ); }
+ bool has_true_var_solution() override { return( false ); }
+
+ private:
+ SMSpp_insert_in_factory_h;
+ };
+SMSpp_insert_in_factory_cpp_0( BoxInfiniteBound );
+
+/// a relaxation that, after its first root_calls compute(), returns
+/// kInfeasible with no bound (-Inf, +Inf when maximizing) and no solution,
+/// which proves nothing [see test_no_proof()]
+class BoxNoProof : public BoxRelaxation
+{
+ public:
+ int compute( bool changedvars = true ) override {
+  f_fail = ( calls++ >= root_calls );
+  return( f_fail ? int( kInfeasible )
+                 : BoxRelaxation::compute( changedvars ) );
+  }
+ OFValue get_lb() override {
+  return( f_fail ? - Inf< OFValue >() : BoxRelaxation::get_lb() );
+  }
+ OFValue get_ub() override {
+  return( f_fail ? Inf< OFValue >() : BoxRelaxation::get_ub() );
+  }
+ bool has_true_var_solution() override {
+  return( ( ! f_fail ) && BoxRelaxation::has_true_var_solution() );
+  }
+ static inline int root_calls = 0;  ///< the compute() that do not fail
+
+ private:
+ int calls = 0;
+ bool f_fail = false;
+ SMSpp_insert_in_factory_h;
+ };
+SMSpp_insert_in_factory_cpp_0( BoxNoProof );
+
 /// the relaxation of BoxRelaxation, whose bound is 5e-7 worse than its value
 /// at every node, the leaves included [see test_leaf_bound()]
 class BoxLeafBelow : public BoxRelaxation
@@ -2094,6 +2138,75 @@ void test_numeric_closure_bound()
  }
 }
 
+void test_infinite_bound()
+{
+ for( bool max : { false , true } )
+  for( int protocol : { 0 , 1 } )
+   for( int threads : { 1 , 2 } )
+    for( int method : { BranchAndXSolver::BestFS , BranchAndXSolver::DFS } ) {
+     // the parallel depth-first search copies the Block for its workers
+     // before the root, and the Block of these tests gives no copy
+     if( ( threads > 1 ) && ( method == BranchAndXSolver::DFS ) )
+      continue;
+     Instance inst;
+     inst.max = max;
+     inst.data = { { 0.0 , 2.0 , max ? -1.0 : 1.0 , 0.0 } };
+     build( inst );
+     auto bnx = new_bnx( "InnerBSCfg-infinite-bound.txt" );
+     set_int( bnx , "intBoundingProtocol" , protocol );
+     set_int( bnx , "intMaxThread" , threads );
+     set_int( bnx , "intSolveMethod" , method );
+     inst.block->register_Solver( bnx );
+     check( bnx->compute() == Solver::kInfeasible ,
+	    "infinite bound: the root is not found infeasible" );
+     check( static_cast< BranchAndXSolver * >( bnx )->get_evaluated_nodes()
+	    == 1 ,
+	    "infinite bound: the root is branched" );
+     destroy( inst );
+     }
+ }
+
+/// a relaxation returning kInfeasible with no bound and no solution proves
+/// nothing: whether at the root or below it, the solve ends with kError
+/// rather than finding the node empty, or beyond the incumbent, in the
+/// serial explorations and in the branch-and-bound of the schemes, which then
+/// gives no bound
+
+void test_no_proof()
+{
+ std::cout << "kInfeasible with no bound" << std::endl;
+ for( bool max : { false , true } )
+  for( int root : { 0 , 1 } )
+   for( int protocol : { 0 , 1 } )
+    for( const std::string & scheme : { "" , "sequential" , "shared" } ) {
+     Instance inst;
+     inst.max = max;
+     inst.data = random_data( 7 , max , 3 );
+     build( inst );
+     BoxNoProof::root_calls = root;
+     auto bnx = new_bnx( "InnerBSCfg-no-proof.txt" );
+     set_int( bnx , "intBoundingProtocol" , protocol );
+     set_int( bnx , "intSolveMethod" , BranchAndXSolver::BestFS );
+     set_int( bnx , "intMaxThread" , 1 );
+     if( ! scheme.empty() ) {
+      set_int( bnx , "intTreeExplorer" , BranchAndXSolver::SchemeExplorer );
+      set_str( bnx , "strBnXScheme" , scheme );
+      }
+     inst.block->register_Solver( bnx );
+     const std::string tag = std::string( "no proof, " ) +
+                             ( max ? "max" : "min" ) +
+                             ( root ? ", below the root" : ", root" ) +
+                             ( protocol ? ", lazy" : ", eager" ) +
+                             ( scheme.empty() ? ", own" : ", " + scheme );
+     check( bnx->compute() == Solver::kError , tag + ": not kError" );
+     if( ! scheme.empty() )
+      check( max ? bnx->get_ub() == INF : bnx->get_lb() == -INF ,
+             tag + ": a bound is given" );
+     destroy( inst );
+     }
+ BoxNoProof::root_calls = 0;
+ }
+
 void test_partial_results()
 {
  for( int status : { Solver::kStopIter , Solver::kStopTime ,
@@ -2674,7 +2787,8 @@ void test_checkpoint( void )
  }
 
 /*--------------------------------------------------------------------------*/
-/// a parallel exploration of a Block that gives no copy of itself
+/// a parallel exploration of a Block that gives no copy of itself: each
+/// worker explores an AbstractBlock mirroring it, and the optimum is found
 
 void test_parallel_no_copy( void )
 {
@@ -2684,14 +2798,7 @@ void test_parallel_no_copy( void )
  set_int( bnx , "intSolveMethod" , BranchAndXSolver::DFS );
  set_int( bnx , "intMaxThread" , 2 );
  inst.block->register_Solver( bnx );
- bool refused = false;
- try {
-  bnx->compute();
-  }
- catch( std::invalid_argument & ) {
-  refused = true;
-  }
- check( refused , "a parallel exploration with no copy of the Block" );
+ solve_and_check( bnx , inst , "parallel solve on the mirror of the Block" );
  bool unlocked = false;
  std::thread probe( [ & ] {
   unlocked = bnx->try_lock();
@@ -2699,9 +2806,7 @@ void test_parallel_no_copy( void )
    bnx->unlock();
   } );
  probe.join();
- check( unlocked , "no-copy exception: Solver left locked" );
- set_int( bnx , "intMaxThread" , 1 );
- solve_and_check( bnx , inst , "serial solve after no-copy exception" );
+ check( unlocked , "parallel solve on the mirror: Solver left locked" );
  destroy( inst );
  }
 
@@ -2830,6 +2935,26 @@ void test_parameters( void )
         ( bnx->get_num_vstr_par() == BranchAndXSolver::vstrLastBXSPar ) ,
         "number of vector parameters" );
 
+ // the deprecated aliases name the same parameters, whose index gives back
+ // the current name
+ for( const std::string n : { "SpawnDepth" , "Budget" , "SplitShared" ,
+                              "RaceNodes" , "Locality" , "LocalityScan" ,
+                              "LocalityLockedScan" , "TiesByDepth" ,
+                              "Incremental" } ) {
+  const auto i = bnx->int_par_str2idx( "intPBeFS" + n );
+  check( ( i == bnx->int_par_str2idx( "intBnX" + n ) ) &&
+         ( bnx->int_par_idx2str( i ) == "intBnX" + n ) ,
+         "the alias intPBeFS" + n );
+  }
+ const int sc = BranchAndXSolver::strBnXScheme;
+ check( ( bnx->str_par_str2idx( "strPBeFSScheme" ) == sc ) &&
+        ( bnx->dbl_par_str2idx( "dblPBeFSLocalityGap" ) == d ) &&
+        ( bnx->vint_par_str2idx( "vintPBeFSRace" ) == vi ) &&
+        ( bnx->str_par_idx2str( sc ) == "strBnXScheme" ) ,
+        "the aliases strPBeFSScheme, dblPBeFSLocalityGap, vintPBeFSRace" );
+ check( bnx->int_par_str2idx( "intPBeFSNoSuch" ) == Inf< Solver::idx_type >() ,
+        "an alias of no parameter" );
+
  // the defaults
  check( bnx->get_dflt_int_par( BranchAndXSolver::intSolveMethod ) ==
         BranchAndXSolver::BestFS , "default intSolveMethod" );
@@ -2856,6 +2981,7 @@ void test_parameters( void )
  cc.dbl_pars.push_back( { "dblAbsAcc" , 1e-7 } );
  cc.dbl_pars.push_back( { "dblBnXLocalityGap" , 0.125 } );
  cc.int_pars.push_back( { "intBnXLocality" , 1 } );
+ cc.int_pars.push_back( { "intPBeFSTiesByDepth" , 0 } );  // an alias
  cc.str_pars.push_back( { "strNameOfBlockSolverConfigurationFile" ,
                           "InnerBSCfg-rounding.txt" } );
  cc.vint_pars.push_back( { "vintBnXRace" , { BranchAndXSolver::DFS ,
@@ -2880,6 +3006,8 @@ void test_parameters( void )
         "dblBnXLocalityGap by name" );
  check( get_int( bnx , "intBnXLocality" ) == 1 ,
         "intBnXLocality by name" );
+ check( get_int( bnx , "intBnXTiesByDepth" ) == 0 ,
+        "intBnXTiesByDepth by its deprecated alias" );
  check( get_str( bnx , "strNameOfBlockSolverConfigurationFile" ) ==
         "InnerBSCfg-rounding.txt" , "the BlockSolverConfig file by name" );
  check( bnx->get_vint_par( vi ) == std::vector< int >{
@@ -3581,6 +3709,8 @@ int main( void )
   test_bad_certificates ,
   test_bound_only_partial_results ,
   test_numeric_closure_bound ,
+  test_infinite_bound ,
+  test_no_proof ,
   test_partial_results ,
   test_partial_status_range ,
   test_missing_partial_bound ,

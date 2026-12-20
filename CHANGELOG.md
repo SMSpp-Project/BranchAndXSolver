@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `BranchAndXSolver::set_log()` gives the log stream also to the inner
+  `Solver` it creates on its `Block` out of the `BlockSolverConfig`, so
+  that what a relaxation writes (say, the `PPHSTAT` lines of
+  `LagrangianDualRelaxationSolver` with the time of each part of a node)
+  comes out with the line of the node; those of the copies of the `Block`
+  of a parallel exploration are not given it
+
 - with `intLogVerb` >= 1, which `BranchAndXSolver` now stores, the log of
   `compute()` ends with what the exploration has done
   (`BranchAndXSolver::ExploreStats`): one line for the serial one, or one
@@ -129,13 +136,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- The parameters of the parallel branch-and-bound schemes are named after
+- the parameters of the parallel branch-and-bound schemes are named after
   the Solver: `strBnXScheme`, `intBnXSpawnDepth`, `intBnXBudget`,
   `intBnXSplitShared`, `intBnXRaceNodes`, `vintBnXRace`,
   `intBnXIncremental`, `intBnXLocality`, `intBnXLocalityScan`,
   `intBnXLocalityLockedScan`, `dblBnXLocalityGap` and `intBnXTiesByDepth`;
-  the value 1 of `intTreeExplorer` is `SchemeExplorer`, and the
-  configurations of the tests are `BXCfg-reopt-scheme*.txt`.
+  the old names (`strPBeFSScheme`, `intPBeFS*`, `vintPBeFSRace`,
+  `dblPBeFSLocalityGap`) are still read by `*_par_str2idx()` as deprecated
+  aliases, while `*_par_idx2str()` gives the new ones; the value 1 of
+  `intTreeExplorer` is `SchemeExplorer`, and the configurations of the
+  tests are `BXCfg-reopt-scheme*.txt`
+
+- the Doxygen of `dblBnXLocalityGap` gives the window of the selection by
+  locality as a formula
+
+- the class Doxygen of `BranchAndXSolver` states the covering of the
+  children that the code requires of a branching (the part of the node
+  better than the incumbent, not a partition), the bound inherited from the
+  father and the rule choosing the relaxation that branches the node
+
+- the parallel exploration copies a `Block` that gives no R3 copy of itself
+  (e.g., an `AbstractBlock` with no sub-`Block`) as an `AbstractBlock`
+  mirroring its abstract representation [see `AbstractBlock::mirror()`],
+  and throws only if the mirror misses something, which would make it a
+  relaxation of the `Block`
 
 - `intMaxThread` follows the convention of `ThinComputeInterface`: 1, the
   default, is the serial exploration, k > 1 the parallel one with k workers,
@@ -183,6 +207,50 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- a `RelaxationSolver` that returns `kInfeasible` with no bound (-Inf
+  from `get_lb()` when minimizing, +Inf from `get_ub()` when maximizing)
+  and no solution has failed, and the evaluation of the node is an error:
+  before, the node was fenced as infeasible, or as beyond the cutoff when
+  there was an incumbent, which is what a `LagrangianDualRelaxationSolver`
+  whose inner `BundleSolver` declares its first master unbounded when
+  given a finite cutoff (`MP unbounded` at the first iteration, with no
+  evaluation) made of every node that a worker of a parallel exploration
+  took after the root, all of them closed in 1 iteration, and the solve
+  ended with `kOK` and the incumbent of the root as optimal (1.18084e10
+  against an optimum of 1.03146e10 on a unit commitment with 8 workers of
+  a scheme), or, serially with `dblUpCutOff` set above the optimum, with
+  `kCutOff` and a lower bound beyond the optimum
+- an evaluation that fails in the branch-and-bound of a scheme is reported
+  to it as an error (`PB::BasicEvaluation::error`), which stops the search,
+  and `compute()` returns the status of the failure with the incumbent
+  found so far and no bound: before, the node was given to the scheme as
+  infeasible, the search went on, and only the status of the solve said
+  that something had failed; a child of the eager protocol whose
+  evaluation fails is given to the search with the bound of its parent,
+  rather than dropped
+- the copies of the `Block` that the workers of a parallel exploration
+  evaluate their nodes on (`get_R3_Block()` with no `Configuration`) are
+  given the `BlockConfig` of the `Block` and of its sub-`Block` at any
+  depth (`OCRBlockConfig::get_right_BlockConfig()`), before their
+  abstract representation is generated: before, they had the default
+  formulation, e.g., the `ThermalUnitBlock` of a `UCBlock` configured to
+  have the reserve terms in their `Objective` had none in the copies, and
+  their `Variable` and `Objective` could differ from those that the
+  `Change` of the nodes are about
+- a solve whose nodes set aside unresolved include one whose evaluation has
+  run out of time returns `kStopTime`, also when the search ends before
+  the deadline, and an inner `Solver` given the time left, smaller than
+  its own `dblMaxTime`, that returns `kLowPrecision` after at least half
+  of it has run out of time (a `Solver` keeping up to half of its time for
+  a last step returns before the deadline): before, the same kind of run
+  ended with `kStopTime` or `kLowPrecision` depending on whether the last
+  nodes were set aside after the deadline or a few seconds before it
+- a `RelaxationSolver` that returns a bound of +Inf (-Inf when maximizing)
+  and no solution makes the node infeasible whatever its status (with a
+  solution the certificate is contradictory, and still an error): before, with no
+  incumbent yet, no cutoff pruned it and the node was branched, and a
+  tree whose relaxations all proved their nodes empty only by the bound
+  ran out of time instead of ending infeasible
 - the serial runs of the tests of the checkpoint and of the resume give
   `intMaxThread` 1, which is the serial exploration since 0 means a worker
   per core: with 0 they ran in parallel, and the count of the nodes of a
