@@ -410,21 +410,33 @@ class BranchAndXSolver : public Solver {
   intBnXLocalityLockedScan ,        ///< ... in a queue under a lock
   intBnXTiesByDepth ,               ///< the ties of the schemes by the depth
   intBnXIncremental ,               ///< the scheme keeps its tree
-  intLastBXSPar                     ///< first allowed new int parameter
+  intLastBXSPar ,                   ///< first allowed new int parameter
+  // the deprecated aliases [see renamed_par()]
+  intPBeFSSpawnDepth         = intBnXSpawnDepth ,
+  intPBeFSBudget             = intBnXBudget ,
+  intPBeFSSplitShared        = intBnXSplitShared ,
+  intPBeFSRaceNodes          = intBnXRaceNodes ,
+  intPBeFSLocality           = intBnXLocality ,
+  intPBeFSLocalityScan       = intBnXLocalityScan ,
+  intPBeFSLocalityLockedScan = intBnXLocalityLockedScan ,
+  intPBeFSTiesByDepth        = intBnXTiesByDepth ,
+  intPBeFSIncremental        = intBnXIncremental
   };
 
  /// public enum for the double algorithmic parameters
 
  enum dbl_par_type_BXS {
   dblBnXLocalityGap = dblLastAlgPar ,    ///< the window of the locality
-  dblLastBXSPar                     ///< first allowed new double parameter
+  dblLastBXSPar ,                   ///< first allowed new double parameter
+  dblPBeFSLocalityGap = dblBnXLocalityGap ///< deprecated alias
   };
 
  /// public enum for the vector-of-int algorithmic parameters
 
  enum vint_par_type_BXS {
   vintBnXRace = vintLastAlgPar ,    ///< the racers of the schemes
-  vintLastBXSPar                    ///< first allowed new vint parameter
+  vintLastBXSPar ,                  ///< first allowed new vint parameter
+  vintPBeFSRace = vintBnXRace       ///< deprecated alias
   };
 
  /// public enum for the string algorithmic parameters
@@ -436,7 +448,8 @@ class BranchAndXSolver : public Solver {
   strCheckpointFile ,              ///< where a stopped solve writes its
                                    ///< frontier
   strRestartFile ,                 ///< the frontier a solve starts from
-  strLastBXSPar                    ///< first allowed new string parameter
+  strLastBXSPar ,                  ///< first allowed new string parameter
+  strPBeFSScheme = strBnXScheme    ///< deprecated alias
   };
 
  /// public enum for the vector-of-string algorithmic parameters
@@ -1298,7 +1311,9 @@ class BranchAndXSolver : public Solver {
  *  each intBnX<X>, are deprecated aliases of strBnXScheme, vintBnXRace,
  *  dblBnXLocalityGap and intBnX<X>: *_par_str2idx() takes them, so that a
  *  configuration written with them is still read, and *_par_idx2str()
- *  gives the current names.
+ *  gives the current names. The same goes for the values of the enums
+ *  (e.g., intPBeFSIncremental is intBnXIncremental), so that the code
+ *  written with them still compiles.
  *  @{ */
 
  [[nodiscard]] idx_type get_num_int_par( void ) const override {

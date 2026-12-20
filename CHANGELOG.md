@@ -143,9 +143,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `intBnXLocalityLockedScan`, `dblBnXLocalityGap` and `intBnXTiesByDepth`;
   the old names (`strPBeFSScheme`, `intPBeFS*`, `vintPBeFSRace`,
   `dblPBeFSLocalityGap`) are still read by `*_par_str2idx()` as deprecated
-  aliases, while `*_par_idx2str()` gives the new ones; the value 1 of
-  `intTreeExplorer` is `SchemeExplorer`, and the configurations of the
-  tests are `BXCfg-reopt-scheme*.txt`
+  aliases, while `*_par_idx2str()` gives the new ones, and are values of
+  the enums equal to the new ones, so that the code using them compiles;
+  the value 1 of `intTreeExplorer` is `SchemeExplorer`, and the
+  configurations of the tests are `BXCfg-reopt-scheme*.txt`
 
 - the Doxygen of `dblBnXLocalityGap` gives the window of the selection by
   locality as a formula
