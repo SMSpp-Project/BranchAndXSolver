@@ -1849,7 +1849,8 @@ class BranchAndXSolver : public Solver {
     bc->apply( copy );
    }
   copy->set_objective_weight( f_Block->get_objective_weight() , eNoMod );
-  copy->set_variable_weight( f_Block->get_variable_weight() , eNoMod );
+  copy->set_constraints_weight( f_Block->get_constraints_weight() ,
+                                eNoMod );
   return( copy );
   }
 
