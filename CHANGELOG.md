@@ -136,9 +136,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- the copy of the `Block` of a node takes its constraints weight by
-  `Block::set_constraints_weight()`, the new name of the weight of the
-  Variable
+- breaking: the weight of the Variable of a `Block` is renamed its
+  constraints weight, with no alias for the old names: the copy of the
+  `Block` of a node takes it by `Block::set_constraints_weight()`
 
 - the Doxygen of `dblPBeFSLocalityGap` gives the window of the selection by
   locality as a formula
