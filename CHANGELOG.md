@@ -148,6 +148,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the value 1 of `intTreeExplorer` is `SchemeExplorer`, and the
   configurations of the tests are `BXCfg-reopt-scheme*.txt`
 
+- breaking: the weight of the Variable of a `Block` is renamed its
+  constraints weight, with no alias for the old names: the copy of the
+  `Block` of a node takes it by `Block::set_constraints_weight()`
+
 - the Doxygen of `dblBnXLocalityGap` gives the window of the selection by
   locality as a formula
 
@@ -207,6 +211,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `kLowPrecision`)
 
 ### Fixed
+
+- `BranchAndXSolver` keeps in view the `get_*_par()` by name, which those by
+  index it redefines hid when it is the static type of the call
 
 - a `RelaxationSolver` that returns `kInfeasible` with no bound (-Inf
   from `get_lb()` when minimizing, +Inf from `get_ub()` when maximizing)

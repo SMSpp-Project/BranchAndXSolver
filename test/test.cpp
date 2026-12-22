@@ -428,6 +428,7 @@ class BoxSlow : public BoxRelaxation
 {
  public:
  using BoxRelaxation::set_par;
+ using BoxRelaxation::get_dbl_par;
  void set_par( idx_type par , double value ) override {
   if( par == Solver::dblMaxTime )
    limit = value;
@@ -842,6 +843,7 @@ class BoxTimeProbe : public BoxPartial
 {
  public:
  using BoxPartial::set_par;
+ using BoxPartial::get_dbl_par;
  void set_par( idx_type par , double value ) override {
   if( par == Solver::dblMaxTime )
    limit = value;

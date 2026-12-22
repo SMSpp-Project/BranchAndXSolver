@@ -605,6 +605,11 @@ class BranchAndXSolver : public Solver {
 /*--------------------------------------------------------------------------*/
 
  using Solver::set_par;  // restore the hidden overloaded methods
+ using Solver::get_int_par;
+ using Solver::get_dbl_par;
+ using Solver::get_str_par;
+ using Solver::get_vint_par;
+ using Solver::get_vstr_par;
 
 /*--------------------------------------------------------------------------*/
  /// set the int parameters of BranchAndXSolver
@@ -1892,7 +1897,8 @@ class BranchAndXSolver : public Solver {
     bc->apply( copy );
    }
   copy->set_objective_weight( f_Block->get_objective_weight() , eNoMod );
-  copy->set_variable_weight( f_Block->get_variable_weight() , eNoMod );
+  copy->set_constraints_weight( f_Block->get_constraints_weight() ,
+                                eNoMod );
   return( copy );
   }
 
