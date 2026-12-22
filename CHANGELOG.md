@@ -200,6 +200,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `BranchAndXSolver` keeps in view the `get_*_par()` by name, which those by
+  index it redefines hid when it is the static type of the call
+
 - a `RelaxationSolver` that returns `kInfeasible` with no bound (-Inf
   from `get_lb()` when minimizing, +Inf from `get_ub()` when maximizing)
   and no solution has failed, and the evaluation of the node is an error:
