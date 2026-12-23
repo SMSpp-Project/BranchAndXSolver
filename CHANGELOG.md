@@ -136,6 +136,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- PBeFS at the commit `f2c68a0` (`BXS_PBEFS_COMMIT`), with ADS at `832fea8`
+
 - the parameters of the parallel branch-and-bound schemes are named after
   the Solver: `strBnXScheme`, `intBnXSpawnDepth`, `intBnXBudget`,
   `intBnXSplitShared`, `intBnXRaceNodes`, `vintBnXRace`,
