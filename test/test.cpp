@@ -2937,26 +2937,6 @@ void test_parameters( void )
         ( bnx->get_num_vstr_par() == BranchAndXSolver::vstrLastBXSPar ) ,
         "number of vector parameters" );
 
- // the deprecated aliases name the same parameters, whose index gives back
- // the current name
- for( const std::string n : { "SpawnDepth" , "Budget" , "SplitShared" ,
-                              "RaceNodes" , "Locality" , "LocalityScan" ,
-                              "LocalityLockedScan" , "TiesByDepth" ,
-                              "Incremental" } ) {
-  const auto i = bnx->int_par_str2idx( "intPBeFS" + n );
-  check( ( i == bnx->int_par_str2idx( "intBnX" + n ) ) &&
-         ( bnx->int_par_idx2str( i ) == "intBnX" + n ) ,
-         "the alias intPBeFS" + n );
-  }
- const int sc = BranchAndXSolver::strBnXScheme;
- check( ( bnx->str_par_str2idx( "strPBeFSScheme" ) == sc ) &&
-        ( bnx->dbl_par_str2idx( "dblPBeFSLocalityGap" ) == d ) &&
-        ( bnx->vint_par_str2idx( "vintPBeFSRace" ) == vi ) &&
-        ( bnx->str_par_idx2str( sc ) == "strBnXScheme" ) ,
-        "the aliases strPBeFSScheme, dblPBeFSLocalityGap, vintPBeFSRace" );
- check( bnx->int_par_str2idx( "intPBeFSNoSuch" ) == Inf< Solver::idx_type >() ,
-        "an alias of no parameter" );
-
  // the defaults
  check( bnx->get_dflt_int_par( BranchAndXSolver::intSolveMethod ) ==
         BranchAndXSolver::BestFS , "default intSolveMethod" );
@@ -2983,7 +2963,7 @@ void test_parameters( void )
  cc.dbl_pars.push_back( { "dblAbsAcc" , 1e-7 } );
  cc.dbl_pars.push_back( { "dblBnXLocalityGap" , 0.125 } );
  cc.int_pars.push_back( { "intBnXLocality" , 1 } );
- cc.int_pars.push_back( { "intPBeFSTiesByDepth" , 0 } );  // an alias
+ cc.int_pars.push_back( { "intBnXTiesByDepth" , 0 } );
  cc.str_pars.push_back( { "strNameOfBlockSolverConfigurationFile" ,
                           "InnerBSCfg-rounding.txt" } );
  cc.vint_pars.push_back( { "vintBnXRace" , { BranchAndXSolver::DFS ,
@@ -3009,7 +2989,7 @@ void test_parameters( void )
  check( get_int( bnx , "intBnXLocality" ) == 1 ,
         "intBnXLocality by name" );
  check( get_int( bnx , "intBnXTiesByDepth" ) == 0 ,
-        "intBnXTiesByDepth by its deprecated alias" );
+        "intBnXTiesByDepth by name" );
  check( get_str( bnx , "strNameOfBlockSolverConfigurationFile" ) ==
         "InnerBSCfg-rounding.txt" , "the BlockSolverConfig file by name" );
  check( bnx->get_vint_par( vi ) == std::vector< int >{

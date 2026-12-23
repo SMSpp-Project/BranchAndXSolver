@@ -138,16 +138,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - PBeFS at the commit `f2c68a0` (`BXS_PBEFS_COMMIT`), with ADS at `832fea8`
 
-- the parameters of the parallel branch-and-bound schemes are named after
-  the Solver: `strBnXScheme`, `intBnXSpawnDepth`, `intBnXBudget`,
-  `intBnXSplitShared`, `intBnXRaceNodes`, `vintBnXRace`,
+- breaking: the parameters of the parallel branch-and-bound schemes are
+  named after the Solver: `strBnXScheme`, `intBnXSpawnDepth`,
+  `intBnXBudget`, `intBnXSplitShared`, `intBnXRaceNodes`, `vintBnXRace`,
   `intBnXIncremental`, `intBnXLocality`, `intBnXLocalityScan`,
-  `intBnXLocalityLockedScan`, `dblBnXLocalityGap` and `intBnXTiesByDepth`;
-  the old names (`strPBeFSScheme`, `intPBeFS*`, `vintPBeFSRace`,
-  `dblPBeFSLocalityGap`) are still read by `*_par_str2idx()` as deprecated
-  aliases, while `*_par_idx2str()` gives the new ones, and are values of
-  the enums equal to the new ones, so that the code using them compiles;
-  the value 1 of `intTreeExplorer` is `SchemeExplorer`, and the
+  `intBnXLocalityLockedScan`, `dblBnXLocalityGap` and `intBnXTiesByDepth`,
+  with no alias for the old names (`strPBeFSScheme`, `intPBeFS*`,
+  `vintPBeFSRace`, `dblPBeFSLocalityGap`), which neither the enums nor
+  `*_par_str2idx()` know any more; the value 1 of `intTreeExplorer` is `SchemeExplorer`, and the
   configurations of the tests are `BXCfg-reopt-scheme*.txt`
 
 - breaking: the weight of the Variable of a `Block` is renamed its

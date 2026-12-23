@@ -410,33 +410,21 @@ class BranchAndXSolver : public Solver {
   intBnXLocalityLockedScan ,        ///< ... in a queue under a lock
   intBnXTiesByDepth ,               ///< the ties of the schemes by the depth
   intBnXIncremental ,               ///< the scheme keeps its tree
-  intLastBXSPar ,                   ///< first allowed new int parameter
-  // the deprecated aliases [see renamed_par()]
-  intPBeFSSpawnDepth         = intBnXSpawnDepth ,
-  intPBeFSBudget             = intBnXBudget ,
-  intPBeFSSplitShared        = intBnXSplitShared ,
-  intPBeFSRaceNodes          = intBnXRaceNodes ,
-  intPBeFSLocality           = intBnXLocality ,
-  intPBeFSLocalityScan       = intBnXLocalityScan ,
-  intPBeFSLocalityLockedScan = intBnXLocalityLockedScan ,
-  intPBeFSTiesByDepth        = intBnXTiesByDepth ,
-  intPBeFSIncremental        = intBnXIncremental
+  intLastBXSPar                     ///< first allowed new int parameter
   };
 
  /// public enum for the double algorithmic parameters
 
  enum dbl_par_type_BXS {
   dblBnXLocalityGap = dblLastAlgPar ,    ///< the window of the locality
-  dblLastBXSPar ,                   ///< first allowed new double parameter
-  dblPBeFSLocalityGap = dblBnXLocalityGap ///< deprecated alias
+  dblLastBXSPar                     ///< first allowed new double parameter
   };
 
  /// public enum for the vector-of-int algorithmic parameters
 
  enum vint_par_type_BXS {
   vintBnXRace = vintLastAlgPar ,    ///< the racers of the schemes
-  vintLastBXSPar ,                  ///< first allowed new vint parameter
-  vintPBeFSRace = vintBnXRace       ///< deprecated alias
+  vintLastBXSPar                    ///< first allowed new vint parameter
   };
 
  /// public enum for the string algorithmic parameters
@@ -448,8 +436,7 @@ class BranchAndXSolver : public Solver {
   strCheckpointFile ,              ///< where a stopped solve writes its
                                    ///< frontier
   strRestartFile ,                 ///< the frontier a solve starts from
-  strLastBXSPar ,                  ///< first allowed new string parameter
-  strPBeFSScheme = strBnXScheme    ///< deprecated alias
+  strLastBXSPar                    ///< first allowed new string parameter
   };
 
  /// public enum for the vector-of-string algorithmic parameters
@@ -1310,15 +1297,6 @@ class BranchAndXSolver : public Solver {
 /*------------------- METHODS FOR HANDLING THE PARAMETERS ------------------*/
 /*--------------------------------------------------------------------------*/
 /** @name Handling the parameters of the BranchAndXSolver
- *
- *  The names that the parameters of the schemes had before, i.e.,
- *  strPBeFSScheme, vintPBeFSRace, dblPBeFSLocalityGap and intPBeFS<X> for
- *  each intBnX<X>, are deprecated aliases of strBnXScheme, vintBnXRace,
- *  dblBnXLocalityGap and intBnX<X>: *_par_str2idx() takes them, so that a
- *  configuration written with them is still read, and *_par_idx2str()
- *  gives the current names. The same goes for the values of the enums
- *  (e.g., intPBeFSIncremental is intBnXIncremental), so that the code
- *  written with them still compiles.
  *  @{ */
 
  [[nodiscard]] idx_type get_num_int_par( void ) const override {
@@ -1505,8 +1483,6 @@ class BranchAndXSolver : public Solver {
    return( intBnXTiesByDepth );
   if( name == "intBnXIncremental" )
    return( intBnXIncremental );
-  if( const auto cur = renamed_par( name ) ; ! cur.empty() )
-   return( int_par_str2idx( cur ) );
   return( Solver::int_par_str2idx( name ) );
   }
 
@@ -1514,8 +1490,6 @@ class BranchAndXSolver : public Solver {
   const override {
   if( name == "dblBnXLocalityGap" )
    return( dblBnXLocalityGap );
-  if( const auto cur = renamed_par( name ) ; ! cur.empty() )
-   return( dbl_par_str2idx( cur ) );
   return( Solver::dbl_par_str2idx( name ) );
   }
 
@@ -1529,8 +1503,6 @@ class BranchAndXSolver : public Solver {
    return( strCheckpointFile );
   if( name == "strRestartFile" )
    return( strRestartFile );
-  if( const auto cur = renamed_par( name ) ; ! cur.empty() )
-   return( str_par_str2idx( cur ) );
   return( Solver::str_par_str2idx( name ) );
   }
 
@@ -1538,8 +1510,6 @@ class BranchAndXSolver : public Solver {
   const override {
   if( name == "vintBnXRace" )
    return( vintBnXRace );
-  if( const auto cur = renamed_par( name ) ; ! cur.empty() )
-   return( vint_par_str2idx( cur ) );
   return( Solver::vint_par_str2idx( name ) );
   }
 
@@ -1635,18 +1605,6 @@ class BranchAndXSolver : public Solver {
  /// setter for the tree exploration strategy
 
  void setSolveType( SolveMethod st ) { solveType = st; }
-
- /// the current name of a parameter named by its deprecated alias
- /** Returns \p name with its "PBeFS" after the prefix of the type turned
-  * into "BnX" [see the parameters], or an empty string if \p name is not
-  * such an alias. */
-
- [[nodiscard]] static std::string renamed_par( const std::string & name ) {
-  const auto pos = name.find( "PBeFS" );
-  if( ( pos < 3 ) || ( pos > 4 ) )  // also when not found
-   return( std::string() );
-  return( name.substr( 0 , pos ) + "BnX" + name.substr( pos + 5 ) );
-  }
 
 /*--------------------------------------------------------------------------*/
 /*---------------------------- PROTECTED FIELDS ----------------------------*/
