@@ -222,6 +222,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- the parallel exploration copies as a mirror [see `AbstractBlock::mirror()`]
+  also a `Block` whose `get_R3_Block()` throws `std::invalid_argument`, as
+  the default `Block::get_R3_Block()` does for a `Block` with sub-`Block`
+  and no base (e.g., a `StochasticBlock`, or an `AbstractBlock` with
+  sub-`Block`), where before it threw without trying the mirror; any other
+  exception of `get_R3_Block()` is still thrown; when the mirror misses
+  something the message says both why there is no R3 copy and all that
+  the mirror misses
+
 - `BranchAndXSolver` keeps in view the `get_*_par()` by name, which those by
   index it redefines hid when it is the static type of the call
 

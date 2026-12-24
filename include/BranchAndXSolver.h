@@ -1851,13 +1851,17 @@ class BranchAndXSolver : public Solver {
 /*--------------------------------------------------------------------------*/
  /// an identical copy of f_Block, for a worker of the parallel exploration
  /** The copy is the R3 Block that f_Block gives with no Configuration [see
-  * Block::get_R3_Block()] or, if it gives none, an AbstractBlock mirroring
-  * its abstract representation [see AbstractBlock::mirror()], with the
-  * weights of its Objective and of its Variable; a Block that gives no copy
-  * and whose mirror misses something (and is therefore only a relaxation of
-  * it) cannot be explored in parallel, and this throws. The R3 Block is
-  * built out of the data of f_Block, with no BlockConfig: it is given those
-  * of f_Block and of its sub-Block, at any depth [see
+  * Block::get_R3_Block()] or, if it gives none or throws
+  * std::invalid_argument (as the default Block::get_R3_Block() does for a
+  * Block with sub-Block and no base, e.g., a StochasticBlock), an
+  * AbstractBlock mirroring its abstract representation [see
+  * AbstractBlock::mirror()], with the weights of its Objective and of its
+  * Variable, while any other exception of get_R3_Block() is thrown; a
+  * Block that gives no copy and whose mirror misses something (and is
+  * therefore only a relaxation of it) cannot be explored in parallel, and
+  * this throws, saying why there is no R3 Block and what the mirror misses.
+  * The R3 Block is built out of the data of f_Block, with no BlockConfig:
+  * it is given those of f_Block and of its sub-Block, at any depth [see
   * OCRBlockConfig::get_right_BlockConfig()], before anything generates its
   * abstract representation, so that its formulation is that of f_Block
   * (e.g., the same Variable, which the Changes identify by their
@@ -1867,24 +1871,34 @@ class BranchAndXSolver : public Solver {
   static const std::string _prfx = "BranchAndXSolver::copy_of_Block: ";
   static const std::string why = ", and every worker of the parallel "
    "exploration but the first needs one";
-  Block * copy;
+  Block * copy = nullptr;
+  std::string no_r3 = "it gives none";
   try {
    copy = f_Block->get_R3_Block( nullptr );
    }
-  catch( const std::exception & e ) {
-   throw( std::invalid_argument( _prfx + "the Block cannot be copied ("
-                                 + e.what() + ")" + why ) );
+  catch( const std::invalid_argument & e ) {  // e.g., "with no base"
+   copy = nullptr;
+   no_r3 = std::string( "it throws: " ) + e.what();
    }
   if( ! copy ) {
+   const std::string head = _prfx + "the Block gives no copy of itself "
+    "[see Block::get_R3_Block()] (" + no_r3 + "), and its mirror ";
    auto mirror = new AbstractBlock();
-   mirror->mirror( f_Block );
+   try {
+    mirror->mirror( f_Block );
+    }
+   catch( const std::exception & e ) {
+    delete mirror;
+    throw( std::invalid_argument( head + "cannot be made (" + e.what()
+                                  + ")" + why ) );
+    }
    const auto & issues = mirror->get_mirror_issues();
    if( ! issues.empty() ) {
-    const std::string first = issues.front();
+    std::string all = issues.front();
+    for( std::size_t i = 1 ; i < issues.size() ; ++i )
+     all += ", " + issues[ i ];
     delete mirror;
-    throw( std::invalid_argument( _prfx + "the Block gives no copy of "
-                                  "itself [see Block::get_R3_Block()], and "
-                                  "its mirror misses " + first + why ) );
+    throw( std::invalid_argument( head + "misses " + all + why ) );
     }
    copy = mirror;
    }

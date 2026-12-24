@@ -95,7 +95,9 @@
 #include "ChangeSolver.h"
 #include "DQuadFunction.h"
 #include "FRealObjective.h"
+#include "FRowConstraint.h"
 #include "OneVarConstraint.h"
+#include "PolyhedralFunction.h"
 
 /*--------------------------------------------------------------------------*/
 /*-------------------------------- USING -----------------------------------*/
@@ -2907,6 +2909,61 @@ void test_parallel_no_copy( void )
  }
 
 /*--------------------------------------------------------------------------*/
+/// a parallel exploration of a Block with a sub-Block that gives no copy of
+/// itself, as the default Block::get_R3_Block() throws when there is no
+/// base: each worker explores the mirror, and the optimum is found; with a
+/// sub-Block that the mirror cannot reproduce (a FRowConstraint over a
+/// PolyhedralFunction) it is refused, and the message says both why there
+/// is no copy and what the mirror misses
+
+void test_parallel_composite_no_copy( void )
+{
+ std::cout << "parallel exploration of a Block with a sub-Block and no copy"
+           << std::endl;
+ {
+  auto inst = make( 7 , false );
+  inst.block->add_nested_Block( new AbstractBlock( inst.block ) );
+  auto bnx = new_bnx();
+  set_int( bnx , "intSolveMethod" , BranchAndXSolver::DFS );
+  set_int( bnx , "intMaxThread" , 2 );
+  inst.block->register_Solver( bnx );
+  solve_and_check( bnx , inst ,
+                   "parallel solve on the mirror of a composite Block" );
+  destroy( inst );
+  }
+
+ // the groups of the sub-Block outlive it, as those of the Instance do
+ std::vector< ColVariable > y( 1 );
+ std::vector< FRowConstraint > row( 1 );
+ auto inst = make( 7 , false );
+ auto sub = new AbstractBlock( inst.block );
+ sub->add_static_variable( y , "y" );
+ row[ 0 ].set_function( new PolyhedralFunction(
+  { & y[ 0 ] } , { { 1 } } , { 0 } ) , eNoMod );
+ row[ 0 ].set_lhs( - INF , eNoMod );
+ row[ 0 ].set_rhs( 10 , eNoMod );
+ sub->add_static_constraint( row , "row" );
+ inst.block->add_nested_Block( sub );
+ auto bnx = new_bnx();
+ set_int( bnx , "intSolveMethod" , BranchAndXSolver::DFS );
+ set_int( bnx , "intMaxThread" , 2 );
+ inst.block->register_Solver( bnx );
+ std::string what;
+ try {
+  bnx->compute();
+  }
+ catch( const std::invalid_argument & e ) {
+  what = e.what();
+  std::cout << "  " << what << std::endl;
+  }
+ check( what.find( "with no base" ) != std::string::npos ,
+        "composite Block with a relaxed mirror: why there is no copy" );
+ check( what.find( "the row is relaxed" ) != std::string::npos ,
+        "composite Block with a relaxed mirror: what the mirror misses" );
+ destroy( inst );
+ }
+
+/*--------------------------------------------------------------------------*/
 /// an inner Solver that throws in the middle of the tree: compute() throws
 /// its exception, the Block is left with the bounds it had, with none of
 /// the Changes of the nodes, the BranchAndXSolver is not locked, and the
@@ -3793,6 +3850,7 @@ int main( void )
   test_kept_tree_growth ,
   test_compute_unlock ,
   test_parallel_no_copy ,
+  test_parallel_composite_no_copy ,
   test_cutoff_without_incumbent ,
   test_inner_time_budget ,
   test_bad_certificates ,

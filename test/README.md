@@ -227,7 +227,10 @@ by another solver cannot be published as that incumbent.
 
 The instances of `make()` have a plain `AbstractBlock`, which gives no copy of
 itself: `test_parallel_no_copy` checks that the parallel depth-first
-exploration (`intMaxThread` > 1) is refused with an exception in that case.
+exploration (`intMaxThread` > 1) explores its mirror
+(`AbstractBlock::mirror()`) in that case, and `test_parallel_composite_no_copy` that it does so also when
+the `Block` has a sub-`Block`, whose `get_R3_Block()` throws, and that it is
+refused, saying why, when the mirror misses something.
 Those of `make_copyable()` have a `BoxBlock`, which gives one
 (`get_R3_Block()`), and the `BoundChange` name the `BoxConstraint` by its
 index, so that each worker explores on its own copy; `test_node_state` and
