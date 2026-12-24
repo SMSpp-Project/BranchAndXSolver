@@ -1,5 +1,5 @@
 # - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
-# - - - - - - - - - - - -  InnerBSCfg-columns.txt  - - - - - - - - - - - - -
+# - - - - - - - - - - - - InnerBSCfg-columns.txt  - - - - - - - - - - - - - -
 #
 # BlockSolverConfig of the inner Solver of the BranchAndXSolver in test.cpp:
 # BoxColumns, the BoxRelaxation that deletes the columns whole, and
@@ -26,5 +26,5 @@ BoxPhysical       # name of 2nd Solver
 # end of BlockSolverConfig - - - - - - - - - - - - - - - - - - - - - - - - -
 
 # - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
-# - - - - - - - - - - -  END InnerBSCfg-columns.txt  - - - - - - - - - - - -
+# - - - - - - - - - - - END InnerBSCfg-columns.txt  - - - - - - - - - - - - -
 # - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -

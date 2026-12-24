@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- the unit test re-solves the kept tree also after a change of the sense
+  of the `Objective` and after a new `Function` of it, both with
+  `intReoptimize` 1 and with 2 (`BXCfg-reopt2.txt`), against a solve from
+  scratch
+
 - `BranchAndXSolver::set_log()` gives the log stream also to the inner
   `Solver` it creates on its `Block` out of the `BlockSolverConfig`, so
   that what a relaxation writes (say, the `PPHSTAT` lines of

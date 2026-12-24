@@ -3770,6 +3770,38 @@ void reweigh( Instance & inst , std::size_t i , double db , double fq )
  inst.f->modify_term( i , inst.data[ i ].b , inst.data[ i ].q );
  }
 
+/// changes the sense of the Objective, and the sign of the quadratic
+/// coefficients with it so that the problem stays convex, the linear ones
+/// staying as they are: neither the optimum nor the bounds of the nodes
+/// are those of before
+void flip_sense( Instance & inst )
+{
+ inst.max = ! inst.max;
+ for( std::size_t i = 0 ; i < inst.data.size() ; ++i ) {
+  inst.data[ i ].q = - inst.data[ i ].q;
+  inst.f->modify_term( i , inst.data[ i ].b , inst.data[ i ].q );
+  }
+ inst.f->set_constant_term( 0 );
+ inst.block->get_objective()->set_sense( inst.max ? Objective::eMax
+                                                  : Objective::eMin );
+ }
+
+/// replaces the Function of the Objective with a new one, whose linear
+/// coefficients are shifted by db
+void new_function( Instance & inst , double db )
+{
+ DQuadFunction::v_coeff_triple triples;
+ for( std::size_t i = 0 ; i < inst.data.size() ; ++i ) {
+  inst.data[ i ].b += db * ( i % 2 ? -1 : 1 );
+  triples.emplace_back( & ( *inst.x )[ i ] , inst.data[ i ].b ,
+                        inst.data[ i ].q );
+  }
+ auto f = new DQuadFunction( std::move( triples ) );
+ static_cast< FRealObjective * >( inst.block->get_objective() )
+                                                         ->set_function( f );
+ inst.f = f;
+ }
+
 /*--------------------------------------------------------------------------*/
 /// sequences of Modification of the bounds and of the Objective between
 /// the compute(), by the own serial exploration and by the branch-and-bound
@@ -3803,10 +3835,14 @@ void test_incremental( void )
      tighten( i ); } } ,
   { "continuous" , []( Instance & i ) {
      ( *i.x )[ 4 ].set_type( ColVariable::kContinuous ); } } ,
+  { "sense" , flip_sense } ,
+  { "new Function" , []( Instance & i ) { new_function( i , 1.5 ); } } ,
+  { "sense back" , flip_sense } ,
   { "nothing" , []( Instance & ) {} }
   };
 
- for( const std::string cfg : { "BXCfg-reopt.txt" , "BXCfg-reopt-scheme.txt" ,
+ for( const std::string cfg : { "BXCfg-reopt.txt" , "BXCfg-reopt2.txt" ,
+                                "BXCfg-reopt-scheme.txt" ,
                                 "BXCfg-reopt-scheme-sequential.txt" ,
                                 "BXCfg-reopt-scheme-shared.txt" ,
                                 "BXCfg-reopt-scheme-lazy.txt" } )
