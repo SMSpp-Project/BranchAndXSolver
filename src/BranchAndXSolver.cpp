@@ -353,10 +353,14 @@ static Solution * solution_of( Solver * slvr ,
 {
  auto blck = slvr->get_Block();
  // TODO: check that lock()-ing / unlock()-ing here is appropriate
- blck->lock( slvr );
+ // (the Block is given back also if writing the solution throws)
+ BlockLock lck( blck , slvr );
+ if( ! lck )
+  throw( std::runtime_error( "BranchAndXSolver: unable to lock the Block "
+			     "of a Solver" ) );
  slvr->get_var_solution( solc );
  auto sol = blck->get_Solution( solc , false );  // loaded, not empty
- blck->unlock( slvr );
+ lck.unlock();
  return( sol );
  }
 

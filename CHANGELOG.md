@@ -222,6 +222,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The `Solution` of an inner `Solver` gives the lock of its `Block` back
+  also when writing the solution throws, no longer gives back the lock of
+  an owner that owns the `Block` already, and throws `std::runtime_error`
+  when it cannot be locked (by the `BlockLock` of SMS++)
+
 - the `:Solver`s of a node run concurrently by
   `intThreadForDifferentSolvers`, and the workers of the parallel
   depth-first search, run on the threads that the process can create, the
