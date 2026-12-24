@@ -2620,6 +2620,24 @@ int BranchAndXSolver::reseedFrontier( OpenList & open ,
   }
  f_frontier_counts.frontier = long( frontier.size() );
 
+ // a certificate refers to the data under which it has been given or last
+ // shifted [see RelaxationSolver::shifted_bound()]: one that is not shifted
+ // under this change, i.e., that of a RelaxationSolver that cannot shift it
+ // (all of them with intReoptimize < 2) and any of an infeasible node left
+ // fenced, would refer to older data at the next change, when
+ // prepare_bound_shift() takes in only the changes after this compute(),
+ // and it is dropped
+ for( auto F : frontier ) {
+  auto & certs = F->get_certificates();
+  for( std::size_t i = 0 ; i < certs.size() ; ++i )
+   if( certs[ i ] && ( ( i >= nR ) || ( ! canShift[ i ] ) ) ) {
+    delete certs[ i ];
+    certs[ i ] = nullptr;
+    }
+  }
+ for( auto F : infeasibleNodes )
+  F->clear_certificates();
+
  // with intReoptimize == 2, each node of the frontier is first bounded
  // again by shifting its bound: moving the :ChangeSolver to it costs no
  // compute(); the tightest of the bounds of the relaxations is valid under
@@ -2757,6 +2775,8 @@ int BranchAndXSolver::reseedFrontier( OpenList & open ,
 			    f_stats ? &iters : nullptr );
   if( collect )
    F->set_certificates( std::move( certs ) );
+  else  // the old ones refer to the data before the change
+   F->clear_certificates();
   if( ( res == Solver::kOK ) && ( ! toPrune ) )
    res = computeHeuristic( &f_HeuristicSolvers , F , minimizing , bestBound ,
 			   bestSolution , f_incumbentCell , f_deadline ,
@@ -2979,6 +2999,8 @@ int BranchAndXSolver::explore( OpenList & open , std::mutex & globalMutex ,
                               evalStart ).count() , iters );
    if( collect )
     currentNode->set_certificates( std::move( certs ) );
+   else  // any old one refers to the data of an older evaluation
+    currentNode->clear_certificates();
    lastEval = currentNode;
    if( inconclusive( res ) && out_of_time() ) {
     // interrupted by the time budget of the solve: back to the open set as
@@ -3092,6 +3114,8 @@ int BranchAndXSolver::explore( OpenList & open , std::mutex & globalMutex ,
                                evalStart ).count() , iters );
     if( collect )
      new_node->set_certificates( std::move( certs ) );
+    else
+     new_node->clear_certificates();
     lastEval = new_node;
     if( inconclusive( res ) && out_of_time() ) {
      // interrupted by the time budget of the solve: it goes to the open

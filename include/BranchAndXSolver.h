@@ -384,7 +384,15 @@ class BranchAndXSolver : public Solver {
    * the frontier has a bound, and the certificates kept with it [see
    * ExploringNode::get_certificates()] a value, valid under the data of
    * that solve, either because it has been evaluated under them or because
-   * it has been shifted to them. Since each node of the frontier is
+   * it has been shifted to them. A certificate is dropped at a change
+   * under which it is not shifted (each one with 1, and those of an
+   * infeasible node that stays fenced) and when its node is evaluated with
+   * 1, so that a later solve with 2 never shifts a certificate given under
+   * older data. All of them are dropped so, since a RelaxationSolver adds
+   * to a certificate only the changes since its last compute() [see
+   * RelaxationSolver::shifted_bound()], and the driver cannot tell one
+   * that would survive a change it misses, which no RelaxationSolver of
+   * the library gives at present. Since each node of the frontier is
    * evaluated at most once, as with 1, and only if its new bound does not
    * fence it, the evaluations of the frontier are never more than with 1;
    * those of the rest of the exploration may differ either way, the
@@ -2868,7 +2876,8 @@ class ExploringNode : public Node {
   * the RelaxationSolver have given of the bound of the node, in their
   * order, nullptr for those that have given none; empty if none has been
   * asked. They are owned by the node, and only kept for the nodes of the
-  * frontier of a retained tree [see BranchAndXSolver::intReoptimize]. */
+  * frontier of a retained tree [see BranchAndXSolver::intReoptimize],
+  * each one for as long as it refers to the data of the last solve. */
  std::vector< BoundCertificate * > & get_certificates( void ) {
   return( f_certs );
   }

@@ -226,6 +226,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `BranchAndXSolver` drops the certificate of the bound of a node of the
+  retained tree when the node is evaluated with `intReoptimize` < 2 and at
+  each change under which it is not shifted (all of them with
+  `intReoptimize` < 2, and those of an infeasible node that stays fenced):
+  a certificate given under older data was kept, and once `intReoptimize`
+  went back to 2 (or the infeasible node went back to the frontier)
+  `shifted_bound()` shifted it as if it referred to the data of the last
+  solve, which could fence a node with a wrong bound; `batch-reopt-switch`
+  of the suite `BinaryKnapsackBlock` checks it
+
 - `add_Modification()` forwards nothing to the inner `Solver` while the
   `Modification` of the `BranchAndXSolver` are inhibited
   (`inhibit_Modification()`), as `Solver::add_Modification()` then
