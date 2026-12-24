@@ -222,6 +222,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- the active lock on the queue of the `Modification` that
+  `process_outstanding_Modification()` takes is given back also when the
+  copy of the queue under it throws (say, the `std::bad_alloc` of a
+  `push_back()`), by a scoped lock, while it was left held and every later
+  `add_Modification()` spun forever
+
 - the parallel exploration copies as a mirror [see `AbstractBlock::mirror()`]
   also a `Block` whose `get_R3_Block()` throws `std::invalid_argument`, as
   the default `Block::get_R3_Block()` does for a `Block` with sub-`Block`
