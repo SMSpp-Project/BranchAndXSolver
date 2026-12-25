@@ -226,6 +226,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The checkpoint file is written and read under the `NcLock` of SMS++,
+  since other threads (say, those of the `Solver` of the nodes) may read
+  or write netCDF at the same time
+
 - `copy_of_Block()` gives the copy of the `Block` of a parallel
   exploration the weights of its sub-`Block` once its abstract `Variable`
   are generated, and not before: some sub-`Block` may only appear then, and

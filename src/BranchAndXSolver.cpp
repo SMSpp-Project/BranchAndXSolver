@@ -4568,6 +4568,7 @@ void BranchAndXSolver::writeCheckpoint( void )
  static const std::string _prfx = "BranchAndXSolver::writeCheckpoint: ";
  const bool minimizing =
   ( f_Block->get_objective_sense() != Objective::eMax );
+ NcLock lock;
  netCDF::NcFile f( checkpointFile , netCDF::NcFile::replace );
  f.putAtt( "type" , std::string( checkpoint_type ) );
  f.putAtt( "minimizing" , netCDF::NcInt() , minimizing ? 1 : 0 );
@@ -4633,6 +4634,7 @@ void BranchAndXSolver::readRestart( void )
  double incumbent , closed;
  int status;
  try {
+  NcLock lock;
   netCDF::NcFile f( restartFile , netCDF::NcFile::read );
   std::string type;
   if( auto a = f.getAtt( "type" ) ; ! a.isNull() )
