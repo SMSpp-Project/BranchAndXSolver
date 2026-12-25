@@ -36,6 +36,7 @@
 #include <deque>
 #include <memory>
 #include <stack>
+#include <system_error>
 #include <thread>
 #include <functional>
 #include <condition_variable>
@@ -961,10 +962,15 @@ static bool computeAllParallel( const std::vector< SolverPtr > & slvrs ,
     timed.store( true , std::memory_order_relaxed );
    }
   };
+ // a thread that cannot be created (std::system_error) is left out, and
+ // those that have been, the calling one included, run all the Solver
  std::vector< std::thread > pool;
  pool.reserve( K - 1 );
- for( int t = 0 ; t < K - 1 ; ++t )
-  pool.emplace_back( work );
+ try {
+  for( int t = 0 ; t < K - 1 ; ++t )
+   pool.emplace_back( work );
+  }
+ catch( const std::system_error & ) {}
  work();                       // the calling thread is a worker too
  for( auto & th : pool )
   th.join();
@@ -4160,10 +4166,19 @@ int BranchAndXSolver::ParallelDFSSolve( std::mutex & globalMutex , int K ,
     }
    };
 
+  // when worker w cannot be created (std::system_error) the calling thread
+  // is worker w, and the workers after it are left out: the pool is shared,
+  // and those there are explore all of it
   std::vector< std::thread > workers;
   workers.reserve( K );
   for( int w = 0 ; w < K ; ++w )
-   workers.emplace_back( workerLoop , w );
+   try {
+    workers.emplace_back( workerLoop , w );
+    }
+   catch( const std::system_error & ) {
+    workerLoop( w );
+    break;
+    }
   for( auto & t : workers )
    t.join();
   }

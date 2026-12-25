@@ -222,6 +222,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- the `:Solver`s of a node run concurrently by
+  `intThreadForDifferentSolvers`, and the workers of the parallel
+  depth-first search, run on the threads that the process can create, the
+  calling one included, when it cannot create all of those asked for
+  (`std::system_error`); before, the process ended in `std::terminate()`
+
 - the active lock on the queue of the `Modification` that
   `process_outstanding_Modification()` takes is given back also when the
   copy of the queue under it throws (say, the `std::bad_alloc` of a
