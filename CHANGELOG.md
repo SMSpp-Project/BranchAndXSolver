@@ -222,6 +222,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The workers of the parallel exploration of the tree read the solution of
+  a relaxation or of a heuristic that improves the incumbent
+  (`get_true_solution()`, or `get_var_solution()` and `get_Solution()` of
+  the `Block`) before they take the mutex of the incumbent, under which they
+  only swap it, while they read it under the mutex, taking the lock of the
+  `Block` of the Solver while holding it and making every other worker that
+  had found a better solution wait for the whole read; the incumbent is
+  also left as it was when reading the solution of a heuristic throws,
+  while its bound was already changed and the old solution deleted, which
+  left a dangling pointer
+
 - with `intBnXIncremental`, the bounds of the leaves of the kept tree move,
   after a change of the `Objective` of a sub-`Block` by a constant or of the
   coefficients of its `LinearFunction`, by the change times the weight of

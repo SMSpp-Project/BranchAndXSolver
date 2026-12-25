@@ -744,17 +744,24 @@ static int computeRelaxations(
     return( Solver::kError );
 
    if( improves( primal , incumbentCell->load() , minimizing ) ) {
-    std::unique_lock< std::mutex > guard;
-    if( incumbentMutex )
-     guard = std::unique_lock< std::mutex >( *incumbentMutex );
-    if( improves( primal , incumbentCell->load() , minimizing ) ) {
-     std::unique_ptr< Solution > candidate( rs->get_true_solution() );
-     if( ! candidate )
-      return( Solver::kError );
-     delete bestSol;
-     bestSol = candidate.release();
-     bestBound = primal;
-     incumbentCell->store( primal );
+    // the solution is read before incumbentMutex is taken, since reading it
+    // locks the Block of the Solver: under the mutex only the incumbent is
+    // swapped, and a candidate that another worker has bettered meanwhile
+    // is thrown away
+    std::unique_ptr< Solution > candidate( rs->get_true_solution() );
+    if( ! candidate )
+     return( Solver::kError );
+    std::unique_ptr< Solution > old;
+    {
+     std::unique_lock< std::mutex > guard;
+     if( incumbentMutex )
+      guard = std::unique_lock< std::mutex >( *incumbentMutex );
+     if( improves( primal , incumbentCell->load() , minimizing ) ) {
+      old.reset( bestSol );
+      bestSol = candidate.release();
+      bestBound = primal;
+      incumbentCell->store( primal );
+      }
      }
     }
    }
@@ -872,10 +879,11 @@ static int computeHeuristic(
    double primal_bound = minimizing ? s->get_ub() : s->get_lb();
    if( s->has_var_solution() && s->is_var_feasible() &&
        improves( primal_bound , incumbentCell->load() , minimizing ) ) {
+    std::unique_ptr< Solution > candidate( solution_of( s ) );
     bestBound = primal_bound;
     incumbentCell->store( bestBound );
     delete bestSol;
-    bestSol = solution_of( s );
+    bestSol = candidate.release();
     }
    }
   return( Solver::kOK );
@@ -898,14 +906,19 @@ static int computeHeuristic(
   double primal_bound = minimizing ? s->get_ub() : s->get_lb();
   if( s->has_var_solution() && s->is_var_feasible() &&
       improves( primal_bound , incumbentCell->load() , minimizing ) ) {
-   std::unique_lock< std::mutex > guard;
-   if( incumbentMutex )
-    guard = std::unique_lock< std::mutex >( *incumbentMutex );
-   if( improves( primal_bound , incumbentCell->load() , minimizing ) ) {
-    bestBound = primal_bound;
-    incumbentCell->store( bestBound );
-    delete bestSol;
-    bestSol = solution_of( s );
+   // read out of incumbentMutex, as in computeRelaxations()
+   std::unique_ptr< Solution > candidate( solution_of( s ) );
+   std::unique_ptr< Solution > old;
+   {
+    std::unique_lock< std::mutex > guard;
+    if( incumbentMutex )
+     guard = std::unique_lock< std::mutex >( *incumbentMutex );
+    if( improves( primal_bound , incumbentCell->load() , minimizing ) ) {
+     old.reset( bestSol );
+     bestSol = candidate.release();
+     bestBound = primal_bound;
+     incumbentCell->store( bestBound );
+     }
     }
    }
   }
