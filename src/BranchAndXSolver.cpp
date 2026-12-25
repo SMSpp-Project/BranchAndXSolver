@@ -76,33 +76,6 @@
 using namespace SMSpp_di_unipi_it;
 
 /*--------------------------------------------------------------------------*/
-
-namespace {
-
-/// a scoped active lock on f_mod_lock
-/** It spins on the flag until it sets it and clears it when it is destroyed,
- * so that the flag is given back however the scope is left, also by an
- * exception (say, the std::bad_alloc of a push_back()). */
-
-class ModLock {
- public:
-  explicit ModLock( std::atomic_flag & flag ) : f_flag( flag ) {
-   while( f_flag.test_and_set( std::memory_order_acquire ) )
-    ;
-   }
-
-  ModLock( const ModLock & ) = delete;
-  ModLock & operator=( const ModLock & ) = delete;
-
-  ~ModLock() { f_flag.clear( std::memory_order_release ); }
-
- private:
-  std::atomic_flag & f_flag;  ///< the flag that is held
- };
-
-}  // end( anonymous namespace )
-
-/*--------------------------------------------------------------------------*/
 /*----------------------------- STATIC MEMBERS -----------------------------*/
 /*--------------------------------------------------------------------------*/
 
@@ -4774,7 +4747,7 @@ void BranchAndXSolver::process_outstanding_Modification( void )
  Lst_sp_Mod v_mod_tmp;              // temporary list of modifications
 
  {
-  ModLock lck( f_mod_lock );  // also if push_back() throws
+  FlagLock lck( f_mod_lock );  // also if push_back() throws
 
   for( auto mod : v_mod )
    v_mod_tmp.push_back( mod );       // copy v_mod in v_mod_tmp
