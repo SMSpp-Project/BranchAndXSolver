@@ -1865,7 +1865,11 @@ class BranchAndXSolver : public Solver {
   * OCRBlockConfig::get_right_BlockConfig()], before anything generates its
   * abstract representation, so that its formulation is that of f_Block
   * (e.g., the same Variable, which the Changes identify by their
-  * AbstractPath, and the same Objective); the mirror already has it. */
+  * AbstractPath, and the same Objective); the mirror already has it. The R3
+  * Block is also given the weights of f_Block and of its sub-Block [see
+  * Block::set_objective_weight() and Block::set_constraints_weight()],
+  * which get_R3_Block() does not carry and which the mirror has, before
+  * any Solver is registered to it [see copy_weights()]. */
 
  [[nodiscard]] Block * copy_of_Block( void ) const {
   static const std::string _prfx = "BranchAndXSolver::copy_of_Block: ";
@@ -1907,11 +1911,70 @@ class BranchAndXSolver : public Solver {
                           OCRBlockConfig::get_right_BlockConfig( f_Block ) );
    if( bc )
     bc->apply( copy );
+   try {
+    copy_weights( f_Block , copy );
+    }
+   catch( ... ) {
+    delete copy;
+    throw;
+    }
    }
   copy->set_objective_weight( f_Block->get_objective_weight() , eNoMod );
   copy->set_constraints_weight( f_Block->get_constraints_weight() ,
                                 eNoMod );
   return( copy );
+  }
+
+/*--------------------------------------------------------------------------*/
+ /// the weights of the sub-Block of \p from given to those of \p copy
+ /** Gives each sub-Block of \p copy, at any depth, the weight of the
+  * Objective and the constraints weight of the sub-Block of \p from in the
+  * same position [see Block::set_objective_weight() and
+  * Block::set_constraints_weight()], as AbstractBlock::mirror() does; the
+  * two weights, when equal, are set together [see Block::set_weight()], as
+  * a sub-Block that is k copies of itself has had them (say, a UnitBlock
+  * replicated k times, which tells its UCBlock). No Modification is issued,
+  * since no Solver is registered to \p copy yet. If \p copy has not as
+  * many sub-Block as \p from somewhere in the tree, std::invalid_argument
+  * is thrown when a sub-Block of \p from there, or below, has a weight
+  * other than 1, which \p copy could not carry. */
+
+ static void copy_weights( const Block * from , Block * copy ) {
+  const auto n = from->get_number_nested_Blocks();
+  if( copy->get_number_nested_Blocks() != n ) {
+   if( has_weights( from ) )
+    throw( std::invalid_argument( "BranchAndXSolver::copy_weights: the "
+     "copy of the Block [see Block::get_R3_Block()] has not its sub-Block, "
+     "some of which have a weight other than 1, and every worker of the "
+     "parallel exploration but the first needs one" ) );
+   return;
+   }
+  for( Index i = 0 ; i < n ; ++i ) {
+   const auto f = from->get_nested_Block( i );
+   const auto c = copy->get_nested_Block( i );
+   const double wo = f->get_objective_weight();
+   const double wc = f->get_constraints_weight();
+   if( wo == wc )
+    c->set_weight( wo , eNoMod );
+   else {
+    c->set_objective_weight( wo , eNoMod );
+    c->set_constraints_weight( wc , eNoMod );
+    }
+   copy_weights( f , c );
+   }
+  }
+
+/*--------------------------------------------------------------------------*/
+ /// whether a sub-Block of \p b, at any depth, has a weight other than 1
+
+ static bool has_weights( const Block * b ) {
+  for( Index i = 0 ; i < b->get_number_nested_Blocks() ; ++i ) {
+   const auto f = b->get_nested_Block( i );
+   if( ( f->get_objective_weight() != 1 ) ||
+       ( f->get_constraints_weight() != 1 ) || has_weights( f ) )
+    return( true );
+   }
+  return( false );
   }
 
 /*--------------------------------------------------------------------------*/

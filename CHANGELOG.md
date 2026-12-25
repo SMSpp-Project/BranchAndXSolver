@@ -222,6 +222,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- the copy of the `Block` that a worker of the parallel exploration gets
+  from `get_R3_Block()` is given the weights of the `Objective` and the
+  constraints weights of all the sub-`Block`, at any depth, as the mirror
+  of a `Block` that gives no copy has them, and not only those of the
+  root: `get_R3_Block()` does not carry them, and the workers solved a
+  problem in which every sub-`Block` counted once; a copy whose sub-`Block`
+  are not those of the `Block` where a weight is not 1 is refused, and
+  `test_parallel_weighted_copy` checks that a parallel solve gives the
+  value of the sequential one
+
 - The `Solution` of an inner `Solver` gives the lock of its `Block` back
   also when writing the solution throws, no longer gives back the lock of
   an owner that owns the `Block` already, and throws `std::runtime_error`

@@ -1172,19 +1172,24 @@ class BoxBlock : private BoxStorage , public AbstractBlock {
                        Block * father = nullptr ) override {
   if( r3bc || base )
    return( AbstractBlock::get_R3_Block( r3bc , base , father ) );
-  auto data = f_data;
-  for( std::size_t i = 0 ; i < data.size() ; ++i ) {
-   data[ i ].l = f_boxes[ i ].get_lhs();
-   data[ i ].u = f_boxes[ i ].get_rhs();
-   }
-  return( new BoxBlock( data , f_max ) );
+  return( new BoxBlock( current_data() , f_max ) );
   }
 
  DQuadFunction * function( void ) {
   return( static_cast< DQuadFunction * >( f_obj->get_function() ) );
   }
 
- private:
+ protected:
+
+ /// the data it was built out of, with the bounds that the box has now
+ std::vector< Coord > current_data( void ) const {
+  auto data = f_data;
+  for( std::size_t i = 0 ; i < data.size() ; ++i ) {
+   data[ i ].l = f_boxes[ i ].get_lhs();
+   data[ i ].u = f_boxes[ i ].get_rhs();
+   }
+  return( data );
+  }
 
  std::vector< Coord > f_data;  ///< the data it was built out of
  bool f_max;                   ///< whether it is a maximization
@@ -1203,6 +1208,36 @@ Instance make_copyable( unsigned seed , bool max , int n )
  inst.f = b->function();
  return( inst );
  }
+
+/// a BoxBlock with sub-BoxBlock whose copy [see get_R3_Block()] has the
+/// copies of its sub-BoxBlock but not their weights, as the copy that a
+/// Block builds out of its data has none of them [see
+/// Block::set_objective_weight()]
+
+class WeightedBoxBlock : public BoxBlock {
+
+ public:
+
+ WeightedBoxBlock( const std::vector< Coord > & data ,
+                   const std::vector< std::vector< Coord > > & subs ,
+                   bool max ) : BoxBlock( data , max ) {
+  for( const auto & d : subs )
+   add_nested_Block( new BoxBlock( d , max ) );
+  }
+
+ /// the copy, with the copies of the sub-BoxBlock and no weight
+ Block * get_R3_Block( Configuration * r3bc = nullptr ,
+                       Block * base = nullptr ,
+                       Block * father = nullptr ) override {
+  if( r3bc || base )
+   return( BoxBlock::get_R3_Block( r3bc , base , father ) );
+  auto copy = new WeightedBoxBlock( current_data() , {} , f_max );
+  for( Index i = 0 ; i < get_number_nested_Blocks() ; ++i )
+   copy->add_nested_Block( get_nested_Block( i )->get_R3_Block() );
+  return( copy );
+  }
+
+ };  // end( class( WeightedBoxBlock ) )
 
 /*--------------------------------------------------------------------------*/
 /// a BranchAndXSolver with the given inner BlockSolverConfig, parameters by
@@ -2990,6 +3025,75 @@ void test_parallel_composite_no_copy( void )
  }
 
 /*--------------------------------------------------------------------------*/
+/// a parallel exploration of a Block whose sub-Block have weights of the
+/// Objective other than 1 [see Block::set_objective_weight()] (a
+/// BranchAndXSolver refuses constraints weights) and whose copy [see
+/// Block::get_R3_Block()] does not carry them: each worker explores a copy
+/// with the weights of the Block, and the parallel solve gives the optimum
+/// and the value of the sequential one, which is that of the root plus the
+/// optimum of each sub-Block times its weight, that of the continuous
+/// relaxation, since a BoxRelaxation branches on the ColVariable of the
+/// root alone
+
+void test_parallel_weighted_copy( void )
+{
+ std::cout << "parallel exploration of a copy with weighted sub-Block"
+           << std::endl;
+ const std::vector< double > weights = { 0.25 , 0.5 , 0.125 };
+ const auto root = random_data( 7 , false , 10 );
+ std::vector< std::vector< Coord > > subs;
+ // the optimum of the continuous relaxation of a minimization
+ const auto relaxed = []( const std::vector< Coord > & data ) {
+  double v = 0;
+  for( const auto & d : data ) {
+   const double x = std::clamp( - d.b / ( 2 * d.q ) , d.l , d.u );
+   v += d.q * x * x + d.b * x;
+   }
+  return( v );
+  };
+ double opt = closed_form( root , false );
+ for( std::size_t k = 0 ; k < weights.size() ; ++k ) {
+  subs.push_back( random_data( 11 + k , false , 4 ) );
+  opt += weights[ k ] * relaxed( subs.back() );
+  }
+
+ const auto close = []( double a , double b ) {
+  return( std::abs( a - b ) <= 1e-6 * std::max( 1.0 , std::abs( b ) ) );
+  };
+ double value[ 2 ];
+ for( int K : { 1 , 4 } ) {
+  const std::string tag = "weighted sub-Block, " + std::to_string( K ) +
+                          ( K > 1 ? " workers" : " worker" );
+  auto block = new WeightedBoxBlock( root , subs , false );
+  for( std::size_t k = 0 ; k < weights.size() ; ++k )
+   block->get_nested_Block( k )->set_objective_weight( weights[ k ] ,
+                                                        eNoMod );
+  auto bnx = new_bnx();
+  set_int( bnx , "intSolveMethod" , BranchAndXSolver::DFS );
+  set_int( bnx , "intMaxThread" , K );
+  block->register_Solver( bnx );
+  int status = Solver::kError;
+  try {
+   status = bnx->compute();
+   }
+  catch( const std::exception & e ) {
+   check( false , tag + ": compute() threw " + e.what() );
+   }
+  check( status == Solver::kOK , tag + ": status " +
+         std::to_string( status ) );
+  value[ K > 1 ] = bnx->get_var_value();
+  check( close( value[ K > 1 ] , opt ) ,
+         tag + ": value " + std::to_string( value[ K > 1 ] ) +
+         ", optimum " + std::to_string( opt ) );
+  block->unregister_Solvers( true );
+  delete block;
+  }
+ check( close( value[ 1 ] , value[ 0 ] ) ,
+        "weighted sub-Block: parallel value " + std::to_string( value[ 1 ] ) +
+        ", sequential " + std::to_string( value[ 0 ] ) );
+ }
+
+/*--------------------------------------------------------------------------*/
 /// an inner Solver that throws in the middle of the tree: compute() throws
 /// its exception, the Block is left with the bounds it had, with none of
 /// the Changes of the nodes, the BranchAndXSolver is not locked, and the
@@ -3913,6 +4017,7 @@ int main( void )
   test_compute_unlock ,
   test_parallel_no_copy ,
   test_parallel_composite_no_copy ,
+  test_parallel_weighted_copy ,
   test_cutoff_without_incumbent ,
   test_inner_time_budget ,
   test_bad_certificates ,
