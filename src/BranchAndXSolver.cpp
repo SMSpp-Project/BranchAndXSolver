@@ -2005,24 +2005,82 @@ void stale( BXLink & n , bool minimizing )
  }
 
 /*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -*/
-/// the value of the objective at the values of the Variable, the sum of
-/// those of the Objective of the Block and of the Blocks in it, which are
-/// to be RealObjective of a LinearFunction or of a DQuadFunction (or none);
-/// NaN if one is not
+/// the RelaxationSolver of a BranchAndXSolver, each also as a Solver
 
-double objective_value( Block * b )
+using BXRelax = std::vector< std::pair< RelaxationSolver * , Solver * > >;
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -*/
+/// the factor by which the Objective of the Block ob counts in the bounds
+/// that the relaxations rs give of the Block root: the product of the
+/// weights of the Objective from ob up to root, the latter excluded [see
+/// Block::get_objective_weight( const Block * )], which is not negative;
+/// 0 if every one of rs ignores that Objective [see
+/// Solver::is_objective_excluded() and Solver::is_excluded()], NaN if only
+/// some of them do or if ob is not root nor in it
+
+double counted_weight( const BXRelax & rs , const Block * root , Block * ob )
+{
+ static constexpr double NaN = std::numeric_limits< double >::quiet_NaN();
+ std::size_t out = 0;
+ for( const auto & r : rs )
+  if( r.second->is_objective_excluded( ob ) || r.second->is_excluded( ob ) )
+   ++out;
+ if( out )
+  return( out == rs.size() ? 0 : NaN );
+ try {
+  return( ob->get_objective_weight( root ) );
+  }
+ catch( const std::invalid_argument & ) {
+  return( NaN );
+  }
+ }
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -*/
+/// the Block whose Objective the Modification m changes, nullptr if m is
+/// neither an ObjectiveMod nor one of the Function of an Objective
+
+Block * objective_Block( const Modification & m )
+{
+ if( auto om = dynamic_cast< const ObjectiveMod * >( & m ) )
+  return( om->of()->get_Block() );
+ Function * f = nullptr;
+ if( auto fm = dynamic_cast< const FunctionMod * >( & m ) )
+  f = fm->function();
+ else
+  if( auto vm = dynamic_cast< const FunctionModVars * >( & m ) )
+   f = vm->function();
+ const auto o = f ? dynamic_cast< Objective * >( f->get_Observer() )
+                  : nullptr;
+ return( o ? o->get_Block() : nullptr );
+ }
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -*/
+/// the value of the objective of the Block root at the values of the
+/// Variable, the sum of those of the Objective of b and of the Blocks in
+/// it, each times the factor by which it counts in the bounds of the
+/// relaxations rs [see counted_weight()], which are to be RealObjective of
+/// a LinearFunction or of a DQuadFunction (or none) unless they count for
+/// nothing; NaN if one is not, or if its factor is not known
+
+double objective_value( const BXRelax & rs , Block * root , Block * b )
 {
  double v = 0;
  if( auto o = b->get_objective() ) {
+  const double w = counted_weight( rs , root , b );
   auto f = dynamic_cast< FRealObjective * >( o );
-  if( ( ! f ) || ! ( dynamic_cast< LinearFunction * >( f->get_function() ) ||
-                     dynamic_cast< DQuadFunction * >( f->get_function() ) ) )
+  if( std::isnan( w ) ||
+      ( ( w != 0 ) &&
+        ( ( ! f ) ||
+          ! ( dynamic_cast< LinearFunction * >( f->get_function() ) ||
+              dynamic_cast< DQuadFunction * >( f->get_function() ) ) ) ) )
    return( std::numeric_limits< double >::quiet_NaN() );
-  f->compute();
-  v += f->value();
+  if( w != 0 ) {
+   f->compute();
+   v += w * f->value();
+   }
   }
  for( auto n : b->get_nested_Blocks() )
-  v += objective_value( n );
+  v += objective_value( rs , root , n );
  return( v );
  }
 
@@ -2056,11 +2114,12 @@ bool satisfies( const Modification & mod )
 /// again out of the Objective of the Block b if they have changed, when its
 /// solution, written in b, satisfies every Modification told that may
 /// shrink the region [see satisfies()]; sign turns a value of b into one
-/// of the search; otherwise the incumbent is left to the rules of the
-/// events told
+/// of the search, and rs are the relaxations, which tell how much each
+/// Objective counts [see objective_value()]; otherwise the incumbent is
+/// left to the rules of the events told
 
 void revalue( BXKept & kept , const std::vector< sp_Mod > & told ,
-              Block * b , double sign )
+              Block * b , double sign , const BXRelax & rs )
 {
  const auto & n = kept.inc.incumbent_node();
  if( ( ! n ) || ( ! ( *n )->solution ) || std::isnan( kept.value ) )
@@ -2079,7 +2138,7 @@ void revalue( BXKept & kept , const std::vector< sp_Mod > & told ,
  for( const auto & m : told )
   if( Modification::may_shrink_region( m->changes() ) && ! satisfies( *m ) )
    return;
- const double v = objective ? objective_value( b ) : kept.value;
+ const double v = objective ? objective_value( rs , b , b ) : kept.value;
  if( ! std::isnan( v ) )
   kept.inc.on( PB::IncrementalBranchAndBound< BXTree >::IncumbentRevalued{
                 sign * v } );
@@ -2098,6 +2157,8 @@ struct BXBatch {
  long epoch;                          ///< of the re-solve
  bool minimizing;                     ///< the sense of the Block
  std::vector< bool > grown;           ///< those widened in this batch
+ const BXRelax & relax;               ///< the relaxations of the Block
+ Block * root;                        ///< the Block
  bool all = false;                    ///< any may have widened
 
  /// the first epoch at which the bounds of j read at a node still hold
@@ -2116,9 +2177,11 @@ struct BXBatch {
 /// ones, a change of the Objective by a constant moves the bounds of all
 /// the nodes by it, and one of the coefficients of a LinearFunction by
 /// \f$ \sum_j \min\{ d_j l_j , d_j u_j \} \f$ over the bounds of the
-/// node; the bounds of a node are those read when it was evaluated, as
-/// long as no change since may have widened them [see BXBatch::valid()];
-/// any other test is empty, i.e., true on every node
+/// node, both times the factor \f$ \omega \ge 0 \f$ by which the
+/// Objective counts [see counted_weight()], with no change at all if it is
+/// 0; the bounds of a node are those read when it was evaluated, as long
+/// as no change since may have widened them [see BXBatch::valid()]; any
+/// other test is empty, i.e., true on every node
 
 void tell( BXBatch & b , const Modification & m )
 {
@@ -2180,6 +2243,14 @@ void tell( BXBatch & b , const Modification & m )
  const bool down = c & Modification::eObjDown;
  if( ! ( up || down ) )
   return;
+ // the factor by which the Objective counts: not being negative, it keeps
+ // the direction of the change, and one that counts for nothing changes
+ // nothing; if it is not known, no correction but the fair one is given
+ const auto ob = objective_Block( m );
+ const double w = ob ? counted_weight( b.relax , b.root , ob )
+                     : std::numeric_limits< double >::quiet_NaN();
+ if( w == 0 )
+  return;
  // the objective of the search, the Block's times sg, cannot decrease:
  // the bounds stay valid
  const bool fair = b.minimizing ? ( ! down ) : ( ! up );
@@ -2187,8 +2258,8 @@ void tell( BXBatch & b , const Modification & m )
  Inc::ObjectiveChanged o;
  const auto fm = dynamic_cast< const FunctionMod * >( & m );
  const auto lm = dynamic_cast< const C05FunctionModLin * >( & m );
- if( fm && ( ! lm ) && std::isfinite( fm->shift() ) ) {
-  const double d = sg * fm->shift();
+ if( fm && ( ! lm ) && std::isfinite( fm->shift() ) && ! std::isnan( w ) ) {
+  const double d = sg * w * fm->shift();
   o.correction = [ d ]( const BXNode & ) {
    return( std::optional< double >( d ) );
    };
@@ -2197,7 +2268,7 @@ void tell( BXBatch & b , const Modification & m )
   // the ColVariable, the change of their coefficient in the search and
   // the epoch from which their bounds hold
   std::vector< std::tuple< std::uint32_t , double , long > > t;
-  bool known = lm && std::isnan( lm->shift() ) &&
+  bool known = lm && std::isnan( lm->shift() ) && ( ! std::isnan( w ) ) &&
                dynamic_cast< LinearFunction * >( lm->function() );
   for( std::size_t i = 0 ; known && ( i < lm->vars().size() ) ; ++i ) {
    const double d = lm->delta()[ i ];
@@ -2207,7 +2278,7 @@ void tell( BXBatch & b , const Modification & m )
    if( it == b.boxes.index.end() )
     known = false;
    else
-    t.emplace_back( it->second , sg * d , b.valid( it->second ) );
+    t.emplace_back( it->second , sg * w * d , b.valid( it->second ) );
    }
   if( known )
    o.correction = [ t , fair ]( const BXNode & n ) {
@@ -4357,14 +4428,15 @@ int BranchAndXSolver::SchemeSolve( std::mutex & globalMutex , int K )
        stale( *n.p , minimizing );
       } } );
    BXBatch b{ *kept , b0 , {} , kept->epoch , minimizing ,
-              std::vector< bool >( b0.size() , false ) };
+              std::vector< bool >( b0.size() , false ) ,
+              f_RelaxationSolvers , f_Block };
    b0.read( b.now );
    for( const auto & ch : told )
     tell( b , *ch );
    for( std::uint32_t j = 0 ; j < b0.size() ; ++j )
     if( b.all || b.grown[ j ] )
      kept->grown[ j ] = kept->epoch;
-   revalue( *kept , told , f_Block , c.sign() );
+   revalue( *kept , told , f_Block , c.sign() , f_RelaxationSolvers );
    }
   else {                            // from the root
    kept = std::make_shared< BXKept >( o , PB::bb_scheme( bnxScheme ) ,
@@ -4400,7 +4472,8 @@ int BranchAndXSolver::SchemeSolve( std::mutex & globalMutex , int K )
   kept->evaluable = false;
   if( sol.node && ( *sol.node )->solution ) {
    ( *sol.node )->solution->write( f_Block );
-   const double v = objective_value( f_Block );
+   const double v = objective_value( f_RelaxationSolvers , f_Block ,
+                                     f_Block );
    kept->evaluable = std::abs( v - kept->value ) <=
                      1e-9 * std::max( 1.0 , std::abs( kept->value ) );
    }

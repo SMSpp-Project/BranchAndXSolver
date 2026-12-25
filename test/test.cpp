@@ -3753,6 +3753,83 @@ void test_incremental( void )
  }
 
 /*--------------------------------------------------------------------------*/
+/// re-solves of a kept tree [see intBnXIncremental] of a Block with
+/// sub-Block, the first of which has a weight of the Objective other than 1
+/// [see Block::set_objective_weight()], after a change of the constant of
+/// the Objective of that sub-Block that makes the objective better and one
+/// that makes it worse: the bounds of the leaves move by the change times
+/// the weight, 0 included, and the value of each re-solve is that of a
+/// solve from scratch of the same problem
+
+void test_incremental_weighted_objective( void )
+{
+ std::cout << "re-solves of a kept tree after a change of the Objective of "
+           << "a weighted sub-Block" << std::endl;
+ const auto root = random_data( 7 , false , 10 );
+ std::vector< std::vector< Coord > > subs;
+ for( unsigned k = 0 ; k < 2 ; ++k )
+  subs.push_back( random_data( 11 + k , false , 4 ) );
+ const auto constant = []( Block * b , double d ) {
+  auto f = static_cast< BoxBlock * >( b )->function();
+  f->set_constant_term( f->get_constant_term() + d );
+  };
+
+ for( const std::string cfg : { "BXCfg-reopt-scheme.txt" ,
+                                "BXCfg-reopt-scheme-lazy.txt" } )
+  for( bool max : { false , true } )
+   for( double w : { 2.0 , 0.5 , 0.0 } ) {
+    WeightedBoxBlock kept( root , subs , max );
+    WeightedBoxBlock scratch( root , subs , max );
+    kept.get_nested_Block( 0 )->set_objective_weight( w , eNoMod );
+    scratch.get_nested_Block( 0 )->set_objective_weight( w , eNoMod );
+    Solver * bk = nullptr;
+    Solver * bs = nullptr;
+    try {
+     bk = bnx_of( cfg );
+     bs = bnx_of( "BXCfg.txt" );
+     }
+    catch( std::exception & e ) {
+     check( false , cfg + ": " + e.what() );
+     delete bk;
+     continue;
+     }
+    kept.register_Solver( bk );
+    scratch.register_Solver( bs );
+    // the change of the constant that makes the objective better, then
+    // the one that makes it worse
+    const double better = max ? 100 : -100;
+    for( double d : { 0.0 , better , - better } ) {
+     const std::string name = cfg + ( max ? ", max" : ", min" ) +
+                              ", weight " + std::to_string( w ) +
+                              ( d == 0 ? ", first solve"
+                                       : ( d == better ? ", better"
+                                                       : ", worse" ) );
+     if( d != 0 ) {
+      constant( kept.get_nested_Block( 0 ) , d );
+      constant( scratch.get_nested_Block( 0 ) , d );
+      }
+     int sk = Solver::kError , ss = Solver::kError;
+     try {
+      sk = bk->compute();
+      ss = bs->compute();
+      }
+     catch( std::exception & e ) {
+      check( false , name + ": compute() threw " + e.what() );
+      break;
+      }
+     const double vk = bk->get_var_value() , vs = bs->get_var_value();
+     check( ( sk == Solver::kOK ) && ( ss == Solver::kOK ) &&
+            ( std::abs( vk - vs ) <= tol * std::max( 1.0 , std::abs( vs ) ) ) ,
+            name + ": status " + std::to_string( sk ) + " value " +
+            std::to_string( vk ) + ", from scratch status " +
+            std::to_string( ss ) + " value " + std::to_string( vs ) );
+     }
+    kept.unregister_Solvers( true );
+    scratch.unregister_Solvers( true );
+    }
+ }
+
+/*--------------------------------------------------------------------------*/
 /// all the data of the instance replaced by those of another seed, by the
 /// Modification of each bound and of each term, as a reload does
 
@@ -4013,6 +4090,7 @@ int main( void )
   test_objective_change ,
   test_integrality_change ,
   test_incremental ,
+  test_incremental_weighted_objective ,
   test_kept_tree_growth ,
   test_compute_unlock ,
   test_parallel_no_copy ,

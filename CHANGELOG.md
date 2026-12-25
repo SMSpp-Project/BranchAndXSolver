@@ -222,6 +222,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- with `intBnXIncremental`, the bounds of the leaves of the kept tree move,
+  after a change of the `Objective` of a sub-`Block` by a constant or of the
+  coefficients of its `LinearFunction`, by the change times the weight of
+  that `Objective` within the `Block` (`Block::get_objective_weight()`), and
+  not by the change alone: with a weight above 1 a change that made the
+  objective better left bounds that were no longer valid, and with a weight
+  of 0 one that made it worse raised them; an `Objective` that every
+  `RelaxationSolver` ignores (`Solver::set_excluded_objectives()` or
+  `set_excluded_blocks()`) changes nothing, one that only some of them
+  ignore forgets the bounds unless the change cannot make the objective
+  better, and the value of the incumbent computed again out of the
+  `Objective` counts each of them the same way;
+  `test_incremental_weighted_objective` checks it with weights 2, 0.5 and 0
+
 - the copy of the `Block` that a worker of the parallel exploration gets
   from `get_R3_Block()` is given the weights of the `Objective` and the
   constraints weights of all the sub-`Block`, at any depth, as the mirror

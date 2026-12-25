@@ -2068,37 +2068,42 @@ class BranchAndXSolver : public Solver {
   *
   * With intBnXIncremental, the tree is kept across compute() calls by the
   * incremental branch-and-bound of the scheme, with every child given to the
-  * search (the eager protocol included) and the nodes fenced by the bound
-  * or by a cutoff given to the search with their bound rather than as
-  * infeasible, so that the leaves cover the region. A re-solve tells it
-  * what each Modification changes [see v_changes]: one that may only
-  * shrink the region is a restriction, one that may only make it grow is
-  * an enlargement, one that may do both forgets the bounds and the
-  * incumbent; a change of the Objective forgets the bounds, unless it
-  * cannot make the objective better (lower when minimizing), it is a
-  * constant, by which the bounds move, or it changes the coefficients of a
-  * LinearFunction, when the bounds move by its least value over the
-  * bounds of the ColVariable at the node. For the latter, and for a
-  * restriction of the bounds of a ColVariable (by a OneVarConstraint),
-  * which concerns only the nodes whose bounds of it are not within the
-  * new ones, each node keeps the bounds of the ColVariable of the
-  * OneVarConstraint, read in the Block when it is evaluated, as a
-  * difference from those of its parent [see BXBoxes in the source]; they
-  * hold until a change may widen them. Any other change concerns every
-  * node. The incumbent stays when the region may only grow; otherwise,
-  * its solution is checked again, and it stays with its value, computed
-  * again if the Objective changes, when the changes that may shrink the
-  * region are of RowConstraint (a bound included) or make a Variable
-  * integer and it satisfies them all, and when the value is computed out
-  * of Objective that are a LinearFunction or a DQuadFunction (or none) in
-  * every Block, as checked on the incumbent of the previous search. The
+  * search (the eager protocol included) and the nodes fenced by the bound or
+  * by a cutoff given to the search with their bound rather than as infeasible,
+  * so that the leaves cover the region. A re-solve tells it what each
+  * Modification changes [see v_changes]: one that may only shrink the region
+  * is a restriction, one that may only make it grow is an enlargement, one
+  * that may do both forgets the bounds and the incumbent; a change of the
+  * Objective forgets the bounds, unless it cannot make the objective better
+  * (lower when minimizing), it is a constant, by which the bounds move, or it
+  * changes the coefficients of a LinearFunction, when the bounds move by its
+  * least value over the bounds of the ColVariable at the node; both are
+  * multiplied by the weight of the Objective within the Block [see
+  * Block::get_objective_weight( const Block * )], which is not negative, and
+  * an Objective that every RelaxationSolver ignores [see
+  * Solver::is_objective_excluded() and Solver::is_excluded()] changes nothing,
+  * while one that only some of them ignore forgets the bounds unless the
+  * change cannot make the objective better. For a change of the coefficients,
+  * and for a restriction of the bounds of a ColVariable (by a
+  * OneVarConstraint), which concerns only the nodes whose bounds of it are not
+  * within the new ones, each node keeps the bounds of the ColVariable of the
+  * OneVarConstraint, read in the Block when it is evaluated, as a difference
+  * from those of its parent [see BXBoxes in the source]; they hold until a
+  * change may widen them. Any other change concerns every node. The incumbent
+  * stays when the region may only grow; otherwise, its solution is checked
+  * again, and it stays with its value, computed again if the Objective
+  * changes, when the changes that may shrink the region are of RowConstraint
+  * (a bound included) or make a Variable integer and it satisfies them all,
+  * and when the value is computed out of Objective that are a LinearFunction
+  * or a DQuadFunction (or none) in every Block, each times its weight and the
+  * same exclusions, as checked on the incumbent of the previous search. The
   * evaluation of a node is done again under the new data when the search
   * reaches it; the scheme searches again the leaves that the changes reopen,
-  * and from the root when they are more than the nodes of its last search
-  * from the root [see get_kept_tree_repair()]. A Modification that the
-  * tree does not survive [see keeps_tree()], a change of the sense, of
-  * the parameters of the search or of the number of workers, an error and
-  * an exception discard the tree, and the search starts from the root. */
+  * and from the root when they are more than the nodes of its last search from
+  * the root [see get_kept_tree_repair()]. A Modification that the tree does
+  * not survive [see keeps_tree()], a change of the sense, of the parameters of
+  * the search or of the number of workers, an error and an exception discard
+  * the tree, and the search starts from the root. */
 
  int SchemeSolve( std::mutex & globalMutex , int K );
 
