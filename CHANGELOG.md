@@ -231,6 +231,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `BranchAndXSolver` passes the sets of `set_excluded_blocks()` and
+  `set_excluded_objectives()` on to its inner Solver, those created later
+  and those of the copies of the `Block` of a parallel exploration
+  included, each `Block` of a set being there the one in the same position
+  of the tree (`pass_exclusions()`): the base `Solver` kept them, and the
+  relaxations solved the excluded parts too. The unit test checks it with
+  `InnerBSCfg-exclusions.txt`
+
 - `BranchAndXSolver` drops the certificate of the bound of a node of the
   retained tree when the node is evaluated with `intReoptimize` < 2 and at
   each change under which it is not shifted (all of them with

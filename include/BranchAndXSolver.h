@@ -599,6 +599,38 @@ class BranchAndXSolver : public Solver {
   }
 
 /*--------------------------------------------------------------------------*/
+ /// the sub-Block to ignore, also for the inner Solver
+ /** BranchAndXSolver does not read the Block itself, its RelaxationSolver
+  * do, and it branches as they say: the set [see
+  * Solver::set_excluded_blocks()] is passed on to the inner Solver created
+  * out of the BlockSolverConfig, and to those that are created later, also
+  * on the copies of the Block of a parallel exploration, where each Block
+  * of the set is the one in the same position of the tree of the copy [see
+  * createWorkerSolvers()]. As for any Solver, the set has to be given
+  * before set_Block(): an inner Solver that has already loaded its problem
+  * takes it as Solver::set_excluded_blocks() says. A Modification of an
+  * excluded sub-Block still counts as a change of the data for the tree
+  * kept for reoptimization [see keeps_tree()]. */
+
+ void set_excluded_blocks( const std::unordered_set< Block * > * ignored
+                                                     = nullptr ) override {
+  Solver::set_excluded_blocks( ignored );
+  for( auto slvr : v_created )
+   slvr->set_excluded_blocks( ignored );
+  }
+
+/*--------------------------------------------------------------------------*/
+ /// the Block whose Objective to ignore, also for the inner Solver
+ /** As set_excluded_blocks(), for Solver::set_excluded_objectives(). */
+
+ void set_excluded_objectives( const std::unordered_set< Block * > * ignored
+                                                     = nullptr ) override {
+  Solver::set_excluded_objectives( ignored );
+  for( auto slvr : v_created )
+   slvr->set_excluded_objectives( ignored );
+  }
+
+/*--------------------------------------------------------------------------*/
 
  using Solver::set_par;  // restore the hidden overloaded methods
  using Solver::get_int_par;
@@ -1820,6 +1852,7 @@ class BranchAndXSolver : public Solver {
     std::unique_ptr< Solver > s( Solver::new_Solver( name ) );
     if( auto cfg = rs->get_SolverConfig( i ) )
      s->set_ComputeConfig( cfg );
+    pass_exclusions( s.get() , ws.block );
     auto slvr = s.release();
     ws.block->register_Solver( slvr );
     // the traits are discovered on the Solver by cross-cast [see
@@ -1838,6 +1871,51 @@ class BranchAndXSolver : public Solver {
    if( f_stats )
     ws.stats.setup = std::chrono::duration< double >(
                     std::chrono::steady_clock::now() - born ).count();
+   }
+  }
+
+/*--------------------------------------------------------------------------*/
+ /// give an inner Solver of \p block the sets of excluded Block
+ /** Gives \p slvr, before it is attached to \p block (f_Block or a copy of
+  * it), the sets of set_excluded_blocks() and set_excluded_objectives(),
+  * each Block of them being, in a copy, the one in the same position of the
+  * tree (the same index among the sub-Block of the same father, at every
+  * level); a Block out of the tree of f_Block is left out, and a copy that
+  * has no Block in that position throws std::invalid_argument. */
+
+ void pass_exclusions( Solver * slvr , Block * block ) const {
+  const auto map = [ this , block ]( const std::unordered_set< Block * > & s )
+   {
+   if( block == f_Block )
+    return( s );
+   std::unordered_set< Block * > m;
+   for( auto b : s ) {
+    std::vector< Index > path;
+    auto c = b;
+    for( ; c && ( c != f_Block ) ; c = c->get_f_Block() )
+     if( auto f = c->get_f_Block() )
+      path.push_back( f->get_nested_Block_index( c ) );
+    if( ! c )  // not in the tree
+     continue;
+    auto t = block;
+    for( auto it = path.rbegin() ; it != path.rend() ; ++it ) {
+     if( *it >= t->get_number_nested_Blocks() )
+      throw( std::invalid_argument( "BranchAndXSolver::pass_exclusions: "
+             "the copy of the Block has no sub-Block where an excluded one "
+             "is" ) );
+     t = t->get_nested_Block( *it );
+     }
+    m.insert( t );
+    }
+   return( m );
+   };
+  if( ! get_excluded_blocks().empty() ) {
+   const auto m = map( get_excluded_blocks() );
+   slvr->set_excluded_blocks( & m );
+   }
+  if( ! get_excluded_objectives().empty() ) {
+   const auto m = map( get_excluded_objectives() );
+   slvr->set_excluded_objectives( & m );
    }
   }
 
@@ -2014,6 +2092,7 @@ class BranchAndXSolver : public Solver {
    auto slvr = Solver::new_Solver( configurationRS->get_SolverName( i ) );
    if( auto cfg = configurationRS->get_SolverConfig( i ) )
     slvr->set_ComputeConfig( cfg );
+   pass_exclusions( slvr , f_Block );
    slvr->set_Block( f_Block );
    if( f_log )
     slvr->set_log( f_log );

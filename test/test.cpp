@@ -41,7 +41,11 @@
  * - BoxThrow, the BoxRelaxation whose compute() throws at a given call;
  *
  * - BoxRoundingLocked, the BoxRounding whose Block is left lock()-ed by
- *   another entity of the same thread at a given call.
+ *   another entity of the same thread at a given call;
+ *
+ * - BoxExclusions, the BoxRelaxation that records the sets of excluded
+ *   Block it is given [see Solver::set_excluded_blocks()], and whether it
+ *   has them when it is attached to its Block.
  *
  * The inner Solver are given to BranchAndXSolver by the BlockSolverConfig
  * in InnerBSCfg.txt (the relaxation alone), InnerBSCfg-rounding.txt (the
@@ -49,7 +53,8 @@
  * InnerBSCfg-wrong-estimate.txt (the relaxations with the estimates),
  * InnerBSCfg-unresolved.txt (the inconclusive relaxation),
  * InnerBSCfg-throw.txt (the relaxation that throws),
- * InnerBSCfg-rounding-locked.txt (the heuristic whose Block is locked) and
+ * InnerBSCfg-rounding-locked.txt (the heuristic whose Block is locked),
+ * InnerBSCfg-exclusions.txt (the relaxation that records its exclusions) and
  * InnerBSCfg-columns.txt and InnerBSCfg-columns-mixed.txt (the relaxations
  * that read only some kinds), read from the working
  * directory, as are the ComputeConfig of the BranchAndXSolver whose re-solves
@@ -436,6 +441,36 @@ class BoxThrow : public BoxRelaxation
  };
 
 SMSpp_insert_in_factory_cpp_0( BoxThrow );
+
+/// the BoxRelaxation that records the last sets of excluded Block it has
+/// been given, and whether it had them when it was attached to its Block
+class BoxExclusions : public BoxRelaxation
+{
+ public:
+ void set_excluded_blocks( const std::unordered_set< Block * > * ignored
+                                                     = nullptr ) override {
+  BoxRelaxation::set_excluded_blocks( ignored );
+  blocks = get_excluded_blocks();
+  }
+ void set_excluded_objectives( const std::unordered_set< Block * > * ignored
+                                                     = nullptr ) override {
+  BoxRelaxation::set_excluded_objectives( ignored );
+  objectives = get_excluded_objectives();
+  }
+ void set_Block( Block * block ) override {
+  if( block )
+   at_attach = ! get_excluded_blocks().empty();
+  BoxRelaxation::set_Block( block );
+  }
+ static inline bool at_attach = false;  ///< exclusions at set_Block()
+ static inline std::unordered_set< Block * > blocks;      ///< the last ones
+ static inline std::unordered_set< Block * > objectives;  ///< the last ones
+
+ private:
+ SMSpp_insert_in_factory_h;
+ };
+
+SMSpp_insert_in_factory_cpp_0( BoxExclusions );
 
 /// the BoxRelaxation whose compute() takes 2 milliseconds, or its own time
 /// limit if smaller, in which case it stops with its (valid) bound and no
@@ -4250,6 +4285,37 @@ void test_compute_unlock()
 /*--------------------------------------------------------------------------*/
 /*--------------------------------- MAIN -----------------------------------*/
 /*--------------------------------------------------------------------------*/
+/// the excluded Block given to BranchAndXSolver reach its inner Solver,
+/// those given before register_Solver() and those given after
+
+void test_exclusions( void )
+{
+ std::cout << "exclusions passed to the inner Solver" << std::endl;
+ auto inst = make( 7 , false );
+ auto sub = new AbstractBlock( inst.block );
+ inst.block->add_nested_Block( sub );
+ const std::unordered_set< Block * > set = { sub };
+ auto bnx = new_bnx( "InnerBSCfg-exclusions.txt" );
+ bnx->set_excluded_blocks( & set );
+ bnx->set_excluded_objectives( & set );
+ BoxExclusions::blocks.clear();
+ BoxExclusions::objectives.clear();
+ BoxExclusions::at_attach = false;
+ inst.block->register_Solver( bnx );
+ solve_and_check( bnx , inst , "exclusions" );
+ check( BoxExclusions::at_attach , "excluded Block given before set_Block" );
+ check( BoxExclusions::blocks == set , "excluded Block given before" );
+ check( BoxExclusions::objectives == set ,
+	"excluded Objective given before" );
+ bnx->set_excluded_blocks( nullptr );
+ bnx->set_excluded_objectives( nullptr );
+ check( BoxExclusions::blocks.empty() , "excluded Block cleared after" );
+ check( BoxExclusions::objectives.empty() ,
+	"excluded Objective cleared after" );
+ destroy( inst );
+ }
+
+/*--------------------------------------------------------------------------*/
 
 int main( void )
 {
@@ -4298,6 +4364,7 @@ int main( void )
   test_numeric_closure_bound ,
   test_infinite_bound ,
   test_no_proof ,
+  test_exclusions ,
   test_partial_results ,
   test_partial_status_range ,
   test_missing_partial_bound ,

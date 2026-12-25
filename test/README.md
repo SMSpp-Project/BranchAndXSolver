@@ -212,6 +212,7 @@ The additional configurations, read from this directory, are:
 | [InnerBSCfg-infinite-bound.txt](InnerBSCfg-infinite-bound.txt) | A bound of +Inf (-Inf when maximizing) makes the root infeasible, even with no incumbent. |
 | [InnerBSCfg-parallel-partial.txt](InnerBSCfg-parallel-partial.txt) | Bound-only results retain their bounds and the first unresolved status. |
 | [InnerBSCfg-partial.txt](InnerBSCfg-partial.txt) | Return-code boundaries, missing bounds or solutions, sufficiently advanced results, and resumption. |
+| [InnerBSCfg-exclusions.txt](InnerBSCfg-exclusions.txt) | The sets given to `set_excluded_blocks()` and `set_excluded_objectives()` of the `BranchAndXSolver`, before and after it is registered, reach its inner Solver. |
 | [InnerBSCfg-rounding-locked.txt](InnerBSCfg-rounding-locked.txt) | A heuristic whose `Block` another entity of the same thread has locked when its solution improves the incumbent: `compute()` throws `std::runtime_error`, the `Block` stays with its owner, and the next solve finds the optimum. |
 | [InnerBSCfg-throw.txt](InnerBSCfg-throw.txt) | An inner Solver that throws, at the root or deeper, serially, in the re-seeding of a retained tree and in the schemes, must leave none of the Changes of the nodes on the `Block`, and the next solve must find the optimum. |
 | [InnerBSCfg-slow.txt](InnerBSCfg-slow.txt) | A relaxation of 2 milliseconds a node, stopped by its own time limit, whose evaluation the time budget of a solve interrupts: the node stays in the frontier that the next solve resumes. |
