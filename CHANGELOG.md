@@ -225,7 +225,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The `Solution` of an inner `Solver` gives the lock of its `Block` back
   also when writing the solution throws, no longer gives back the lock of
   an owner that owns the `Block` already, and throws `std::runtime_error`
-  when it cannot be locked (by the `BlockLock` of SMS++)
+  when it cannot be locked (by the `BlockLock` of SMS++); the `Block` is
+  locked with the identity of the `Solver` [see `Solver::id()`], i.e., the
+  one lent to it, if any, and `test_heuristic_locked_Block` checks a
+  heuristic whose `Block` another entity of the same thread owns
 
 - the `:Solver`s of a node run concurrently by
   `intThreadForDifferentSolvers`, and the workers of the parallel

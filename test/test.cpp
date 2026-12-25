@@ -38,14 +38,18 @@
  * - BoxUnresolved, which models an advanced partial inner result at every
  *   third compute() and certifies its bound and branching information as kOK;
  *
- * - BoxThrow, the BoxRelaxation whose compute() throws at a given call.
+ * - BoxThrow, the BoxRelaxation whose compute() throws at a given call;
+ *
+ * - BoxRoundingLocked, the BoxRounding whose Block is left lock()-ed by
+ *   another entity of the same thread at a given call.
  *
  * The inner Solver are given to BranchAndXSolver by the BlockSolverConfig
  * in InnerBSCfg.txt (the relaxation alone), InnerBSCfg-rounding.txt (the
  * relaxation and the heuristic), InnerBSCfg-estimate.txt and
  * InnerBSCfg-wrong-estimate.txt (the relaxations with the estimates),
  * InnerBSCfg-unresolved.txt (the inconclusive relaxation),
- * InnerBSCfg-throw.txt (the relaxation that throws) and
+ * InnerBSCfg-throw.txt (the relaxation that throws),
+ * InnerBSCfg-rounding-locked.txt (the heuristic whose Block is locked) and
  * InnerBSCfg-columns.txt and InnerBSCfg-columns-mixed.txt (the relaxations
  * that read only some kinds), read from the working
  * directory, as are the ComputeConfig of the BranchAndXSolver whose re-solves
@@ -581,6 +585,28 @@ class BoxRounding : public BoxBase , public ChangeSolver {
  };  // end( class( BoxRounding ) )
 
 SMSpp_insert_in_factory_cpp_0( BoxRounding );
+
+/// the BoxRounding whose Block, at the compute() that the test asks, is
+/// left lock()-ed by another entity of the same thread, so that its
+/// solution cannot be read under lock
+class BoxRoundingLocked : public BoxRounding
+{
+ public:
+ int compute( bool changedvars = true ) override {
+  const int z = BoxRounding::compute( changedvars );
+  if( ( ++n_calls == lock_at ) && ( ! get_Block()->lock( & owner ) ) )
+   throw( std::logic_error( "BoxRoundingLocked: unable to lock the Block" ) );
+  return( z );
+  }
+ static inline int lock_at = 0;  ///< the compute() that locks, 0 if none
+ static inline int n_calls = 0;  ///< the compute() so far
+ static inline int owner = 0;    ///< the address is the other entity
+
+ private:
+ SMSpp_insert_in_factory_h;
+ };
+
+SMSpp_insert_in_factory_cpp_0( BoxRoundingLocked );
 
 /*--------------------------------------------------------------------------*/
 /*---------------------------- CLASS BoxEstimate ---------------------------*/
@@ -3056,6 +3082,41 @@ void test_inner_exception( void )
  }
 
 /*--------------------------------------------------------------------------*/
+/// a heuristic whose Block another entity of the same thread owns when its
+/// solution improves the incumbent: the solution cannot be read under lock,
+/// compute() throws std::runtime_error, the Block is left to its owner and
+/// the next solve finds the optimum
+
+void test_heuristic_locked_Block( void )
+{
+ std::cout << "a heuristic whose Block cannot be locked" << std::endl;
+ auto inst = make( 13 , false );
+ auto bnx = new_bnx( "InnerBSCfg-rounding-locked.txt" );
+ inst.block->register_Solver( bnx );
+ BoxRoundingLocked::n_calls = 0;
+ BoxRoundingLocked::lock_at = 1;
+ std::string what;
+ try {
+  bnx->compute();
+  }
+ catch( const std::runtime_error & e ) {
+  what = e.what();
+  }
+ catch( const std::logic_error & e ) {
+  check( false , std::string( "locked Block: " ) + e.what() );
+  }
+ BoxRoundingLocked::lock_at = 0;
+ check( what.find( "unable to lock the Block" ) != std::string::npos ,
+        "locked Block: no std::runtime_error reached the caller" );
+ const bool owned = inst.block->is_owned_by( & BoxRoundingLocked::owner );
+ check( owned , "locked Block: the Block is taken from its owner" );
+ if( owned )
+  inst.block->unlock( & BoxRoundingLocked::owner );
+ solve_and_check( bnx , inst , "locked Block, solved again" );
+ destroy( inst );
+ }
+
+/*--------------------------------------------------------------------------*/
 /// the parameters: names, defaults, ComputeConfig, invalid values
 
 void test_parameters( void )
@@ -3829,6 +3890,7 @@ int main( void )
   test_best_estimate ,
   test_usable_partial_results ,
   test_heuristic ,
+  test_heuristic_locked_Block ,
   test_race ,
   test_cutoff ,
   test_infeasible ,

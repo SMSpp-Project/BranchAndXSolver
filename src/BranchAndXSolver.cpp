@@ -346,15 +346,15 @@ static int compute_by( Solver * s , const Deadline deadline , bool & ran )
  * is transferred to the caller. This is how a Solution is obtained from a
  * heuristic :ChangeSolver, which unlike a :RelaxationSolver [see
  * RelaxationSolver::get_true_solution()] has no way of its own to produce
- * one. */
+ * one. The Block is locked with the identity of \p slvr unless it already
+ * owns it, and then unlocked also if an exception is thrown; if it cannot
+ * be locked, std::runtime_error is thrown. */
 
 static Solution * solution_of( Solver * slvr ,
                                Configuration * solc = nullptr )
 {
  auto blck = slvr->get_Block();
- // TODO: check that lock()-ing / unlock()-ing here is appropriate
- // (the Block is given back also if writing the solution throws)
- BlockLock lck( blck , slvr );
+ BlockLock lck( blck , slvr->id() );
  if( ! lck )
   throw( std::runtime_error( "BranchAndXSolver: unable to lock the Block "
 			     "of a Solver" ) );
