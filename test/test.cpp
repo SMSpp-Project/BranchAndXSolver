@@ -1239,6 +1239,44 @@ class WeightedBoxBlock : public BoxBlock {
 
  };  // end( class( WeightedBoxBlock ) )
 
+/// a BoxBlock whose sub-BoxBlock only appear when its abstract Variable are
+/// generated [see generate_abstract_variables()], as those of a Block whose
+/// structure is decided by its formulation, and whose copy [see
+/// get_R3_Block()] has therefore none of them, nor their weights, until
+/// its own are generated
+
+class LazyBoxBlock : public BoxBlock {
+
+ public:
+
+ LazyBoxBlock( const std::vector< Coord > & data ,
+               const std::vector< std::vector< Coord > > & subs ,
+               bool max ) : BoxBlock( data , max ) , f_subs( subs ) {}
+
+ /// the sub-BoxBlock first, if they are not there yet, then their Variable
+ void generate_abstract_variables( Configuration * stvv = nullptr )
+  override {
+  if( ! get_number_nested_Blocks() )
+   for( const auto & d : f_subs )
+    add_nested_Block( new BoxBlock( d , f_max ) );
+  BoxBlock::generate_abstract_variables( stvv );
+  }
+
+ /// the copy, with no sub-BoxBlock yet
+ Block * get_R3_Block( Configuration * r3bc = nullptr ,
+                       Block * base = nullptr ,
+                       Block * father = nullptr ) override {
+  if( r3bc || base )
+   return( BoxBlock::get_R3_Block( r3bc , base , father ) );
+  return( new LazyBoxBlock( current_data() , f_subs , f_max ) );
+  }
+
+ private:
+
+ std::vector< std::vector< Coord > > f_subs;  ///< data of the sub-BoxBlock
+
+ };  // end( class( LazyBoxBlock ) )
+
 /*--------------------------------------------------------------------------*/
 /// a BranchAndXSolver with the given inner BlockSolverConfig, parameters by
 /// name
@@ -3033,12 +3071,11 @@ void test_parallel_composite_no_copy( void )
 /// and the value of the sequential one, which is that of the root plus the
 /// optimum of each sub-Block times its weight, that of the continuous
 /// relaxation, since a BoxRelaxation branches on the ColVariable of the
-/// root alone
+/// root alone; with \p lazy, the sub-Block only appear when the abstract
+/// Variable are generated [see LazyBoxBlock], in the Block as in its copy
 
-void test_parallel_weighted_copy( void )
+void parallel_weighted_copy( bool lazy )
 {
- std::cout << "parallel exploration of a copy with weighted sub-Block"
-           << std::endl;
  const std::vector< double > weights = { 0.25 , 0.5 , 0.125 };
  const auto root = random_data( 7 , false , 10 );
  std::vector< std::vector< Coord > > subs;
@@ -3062,9 +3099,16 @@ void test_parallel_weighted_copy( void )
   };
  double value[ 2 ];
  for( int K : { 1 , 4 } ) {
-  const std::string tag = "weighted sub-Block, " + std::to_string( K ) +
+  const std::string tag = std::string( lazy ? "generated " : "" ) +
+                          "weighted sub-Block, " + std::to_string( K ) +
                           ( K > 1 ? " workers" : " worker" );
-  auto block = new WeightedBoxBlock( root , subs , false );
+  Block * block;
+  if( lazy ) {
+   block = new LazyBoxBlock( root , subs , false );
+   block->generate_abstract_variables();
+   }
+  else
+   block = new WeightedBoxBlock( root , subs , false );
   for( std::size_t k = 0 ; k < weights.size() ; ++k )
    block->get_nested_Block( k )->set_objective_weight( weights[ k ] ,
                                                         eNoMod );
@@ -3091,6 +3135,24 @@ void test_parallel_weighted_copy( void )
  check( close( value[ 1 ] , value[ 0 ] ) ,
         "weighted sub-Block: parallel value " + std::to_string( value[ 1 ] ) +
         ", sequential " + std::to_string( value[ 0 ] ) );
+ }
+
+void test_parallel_weighted_copy( void )
+{
+ std::cout << "parallel exploration of a copy with weighted sub-Block"
+           << std::endl;
+ parallel_weighted_copy( false );
+ }
+
+/// as test_parallel_weighted_copy(), with sub-Block that only appear when
+/// the abstract Variable are generated: the copy is given the weights after
+/// its own are [see BranchAndXSolver::copy_of_Block()]
+
+void test_parallel_generated_weighted_copy( void )
+{
+ std::cout << "parallel exploration of a copy whose weighted sub-Block are "
+           << "generated" << std::endl;
+ parallel_weighted_copy( true );
  }
 
 /*--------------------------------------------------------------------------*/
@@ -4153,6 +4215,7 @@ int main( void )
   test_parallel_no_copy ,
   test_parallel_composite_no_copy ,
   test_parallel_weighted_copy ,
+  test_parallel_generated_weighted_copy ,
   test_parallel_copy_locked_Block ,
   test_cutoff_without_incumbent ,
   test_inner_time_budget ,

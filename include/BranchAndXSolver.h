@@ -1868,12 +1868,13 @@ class BranchAndXSolver : public Solver {
   * AbstractPath, and the same Objective); the mirror already has it. The R3
   * Block is also given the weights of f_Block and of its sub-Block [see
   * Block::set_objective_weight() and Block::set_constraints_weight()],
-  * which get_R3_Block() does not carry and which the mirror has, before
-  * any Solver is registered to it [see copy_weights()]. The Block is
-  * read_lock()-ed with the identity of the BranchAndXSolver [see
-  * Solver::id()] while the copy is made, unless it owns it already, and
-  * std::runtime_error is thrown if it cannot (say, if another entity of
-  * the same thread owns it). */
+  * which get_R3_Block() does not carry and which the mirror has, after
+  * its abstract Variable are generated (since some sub-Block may only
+  * appear then) and before any Solver is registered to it [see
+  * copy_weights()]. The Block is read_lock()-ed with the identity of the
+  * BranchAndXSolver [see Solver::id()] while the copy is made, unless it
+  * owns it already, and std::runtime_error is thrown if it cannot (say, if
+  * another entity of the same thread owns it). */
 
  [[nodiscard]] Block * copy_of_Block( void ) const {
   static const std::string _prfx = "BranchAndXSolver::copy_of_Block: ";
@@ -1920,6 +1921,9 @@ class BranchAndXSolver : public Solver {
    if( bc )
     bc->apply( copy );
    try {
+    // some sub-Block may only appear when the abstract Variable are
+    // generated, and their weights are given after them
+    copy->generate_abstract_variables();
     copy_weights( f_Block , copy );
     }
    catch( ... ) {
@@ -1941,11 +1945,13 @@ class BranchAndXSolver : public Solver {
   * Block::set_constraints_weight()], as AbstractBlock::mirror() does; the
   * two weights, when equal, are set together [see Block::set_weight()], as
   * a sub-Block that is k copies of itself has had them (say, a UnitBlock
-  * replicated k times, which tells its UCBlock). No Modification is issued,
-  * since no Solver is registered to \p copy yet. If \p copy has not as
-  * many sub-Block as \p from somewhere in the tree, std::invalid_argument
-  * is thrown when a sub-Block of \p from there, or below, has a weight
-  * other than 1, which \p copy could not carry. */
+  * replicated k times, which tells its UCBlock). It is called once the
+  * abstract Variable of \p copy are generated, since some sub-Block may
+  * only appear then. No Modification is issued, since no Solver is
+  * registered to \p copy yet. If \p copy has not as many sub-Block as \p
+  * from somewhere in the tree, std::invalid_argument is thrown when a
+  * sub-Block of \p from there, or below, has a weight other than 1, which
+  * \p copy could not carry. */
 
  static void copy_weights( const Block * from , Block * copy ) {
   const auto n = from->get_number_nested_Blocks();

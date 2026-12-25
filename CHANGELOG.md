@@ -226,6 +226,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `copy_of_Block()` gives the copy of the `Block` of a parallel
+  exploration the weights of its sub-`Block` once its abstract `Variable`
+  are generated, and not before: some sub-`Block` may only appear then, and
+  the copy of a `Block` with weights on them was refused;
+  `test_parallel_generated_weighted_copy` checks it with a `Block` whose
+  sub-`Block` are made by `generate_abstract_variables()`
+
 - `copy_of_Block()` makes the copies of the `Block` of a parallel
   exploration with the `Block` `read_lock()`-ed with the identity of the
   `BranchAndXSolver` (unless it owns it already), and throws
