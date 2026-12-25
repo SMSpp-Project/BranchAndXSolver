@@ -3094,6 +3094,63 @@ void test_parallel_weighted_copy( void )
  }
 
 /*--------------------------------------------------------------------------*/
+/// the copies of the Block of a parallel exploration are made with the
+/// Block read_lock()-ed with the identity of the BranchAndXSolver [see
+/// BranchAndXSolver::copy_of_Block()]: a Block owned by the entity whose
+/// identity is lent to it is solved, and stays owned, while one owned by
+/// another entity of the same thread makes compute() throw
+/// std::runtime_error and is left to that entity
+
+void test_parallel_copy_locked_Block( void )
+{
+ std::cout << "parallel exploration of a Block owned by someone"
+           << std::endl;
+ static int owner = 0;
+ {
+  auto inst = make_copyable( 7 , false , 10 );
+  auto bnx = new_bnx();
+  set_int( bnx , "intSolveMethod" , BranchAndXSolver::DFS );
+  set_int( bnx , "intMaxThread" , 2 );
+  inst.block->register_Solver( bnx );
+  check( inst.block->lock( & owner ) , "lent identity: lock() failed" );
+  bnx->set_id( & owner );
+  solve_and_check( bnx , inst , "parallel solve, identity lent" );
+  const bool owned = inst.block->is_owned_by( & owner );
+  check( owned , "identity lent: the Block is taken from its owner" );
+  if( owned )
+   inst.block->unlock( & owner );
+  bnx->set_id();
+  destroy( inst );
+  }
+
+ auto inst = make_copyable( 7 , false , 10 );
+ auto bnx = new_bnx();
+ set_int( bnx , "intSolveMethod" , BranchAndXSolver::DFS );
+ set_int( bnx , "intMaxThread" , 2 );
+ inst.block->register_Solver( bnx );
+ check( inst.block->lock( & owner ) , "owned Block: lock() failed" );
+ std::string what;
+ try {
+  bnx->compute();
+  }
+ catch( const std::runtime_error & e ) {
+  what = e.what();
+  }
+ catch( const std::exception & e ) {
+  check( false , std::string( "owned Block: " ) + e.what() );
+  }
+ check( what.find( "copy_of_Block: unable to lock the Block" ) !=
+        std::string::npos , "owned Block: no std::runtime_error reached "
+        "the caller (" + what + ")" );
+ const bool owned = inst.block->is_owned_by( & owner );
+ check( owned , "owned Block: the Block is taken from its owner" );
+ if( owned )
+  inst.block->unlock( & owner );
+ solve_and_check( bnx , inst , "owned Block, solved again when free" );
+ destroy( inst );
+ }
+
+/*--------------------------------------------------------------------------*/
 /// an inner Solver that throws in the middle of the tree: compute() throws
 /// its exception, the Block is left with the bounds it had, with none of
 /// the Changes of the nodes, the BranchAndXSolver is not locked, and the
@@ -4096,6 +4153,7 @@ int main( void )
   test_parallel_no_copy ,
   test_parallel_composite_no_copy ,
   test_parallel_weighted_copy ,
+  test_parallel_copy_locked_Block ,
   test_cutoff_without_incumbent ,
   test_inner_time_budget ,
   test_bad_certificates ,

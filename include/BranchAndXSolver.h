@@ -1869,12 +1869,20 @@ class BranchAndXSolver : public Solver {
   * Block is also given the weights of f_Block and of its sub-Block [see
   * Block::set_objective_weight() and Block::set_constraints_weight()],
   * which get_R3_Block() does not carry and which the mirror has, before
-  * any Solver is registered to it [see copy_weights()]. */
+  * any Solver is registered to it [see copy_weights()]. The Block is
+  * read_lock()-ed with the identity of the BranchAndXSolver [see
+  * Solver::id()] while the copy is made, unless it owns it already, and
+  * std::runtime_error is thrown if it cannot (say, if another entity of
+  * the same thread owns it). */
 
  [[nodiscard]] Block * copy_of_Block( void ) const {
   static const std::string _prfx = "BranchAndXSolver::copy_of_Block: ";
   static const std::string why = ", and every worker of the parallel "
    "exploration but the first needs one";
+  // f_Block is read with its identity, which nobody can write meanwhile
+  BlockLock lck( f_Block , f_id , true );
+  if( ! lck )
+   throw( std::runtime_error( _prfx + "unable to lock the Block" ) );
   Block * copy = nullptr;
   std::string no_r3 = "it gives none";
   try {

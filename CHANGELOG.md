@@ -226,6 +226,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `copy_of_Block()` makes the copies of the `Block` of a parallel
+  exploration with the `Block` `read_lock()`-ed with the identity of the
+  `BranchAndXSolver` (unless it owns it already), and throws
+  `std::runtime_error` if it cannot: `get_R3_Block()`, or the mirror, read
+  the `Block` with no lock, while another `Solver` could write it;
+  `test_parallel_copy_locked_Block` checks a `Block` owned by the entity
+  whose identity is lent and one owned by another entity
+
 - The workers of the parallel exploration of the tree read the solution of
   a relaxation or of a heuristic that improves the incumbent
   (`get_true_solution()`, or `get_var_solution()` and `get_Solution()` of
