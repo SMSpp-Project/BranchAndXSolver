@@ -13,6 +13,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of the `Objective` and after a new `Function` of it, both with
   `intReoptimize` 1 and with 2 (`BXCfg-reopt2.txt`), against a solve from
   scratch
+- `BranchAndXSolver::KeptTreeRepair`, which `get_kept_tree_repair()` gives,
+  has all the counters of the repair of the incremental branch-and-bound of
+  the scheme explorer (the events told and merged, the leaves closed, the
+  bounds corrected and lost, the infeasible leaves reopened, the feasible
+  values dropped, whether the incumbent survived and whether the first one is
+  the value of a leaf), and also the events told by class (restrictions,
+  enlargements, changes of the objective, changes making the bounds unknown),
+  those with no test of the leaves or no correction of the bounds, the
+  `Modification` that no rule refined, the evaluations of the seeds apart
+  from those of the new nodes, the nodes of the last search from the root and
+  the time of the repair alone; `test` checks on every re-solve of the kept
+  tree that each leaf is a seed or closed and that the bounds lost are at
+  most the leaves
 
 - `BranchAndXSolver::set_log()` gives the log stream also to the inner
   `Solver` it creates on its `Block` out of the `BlockSolverConfig`, so

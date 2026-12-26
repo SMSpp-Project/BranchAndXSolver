@@ -3843,7 +3843,9 @@ void new_function( Instance & inst , double db )
 /// of the schemes, both keeping their tree [see intReoptimize and
 /// intBnXIncremental]: after each step the value of the re-solve is that
 /// of a solve from scratch of the same problem, and the nodes evaluated by
-/// either are printed; with intBnXIncremental at 0, the scheme keeps nothing
+/// either are printed with what the repair of the kept tree did, each leaf
+/// being a seed or closed and the bounds lost at most the leaves; with
+/// intBnXIncremental at 0, the scheme keeps nothing
 
 void test_incremental( void )
 {
@@ -3951,6 +3953,25 @@ void test_incremental( void )
     check( ok , name + ": status " + std::to_string( sk ) + " value " +
            std::to_string( vk ) + ", from scratch status " +
            std::to_string( ss ) + " value " + std::to_string( vs ) );
+    // the rest of the repair: each leaf is a seed or closed, and no more
+    // bounds are lost than there are leaves
+    std::cout << "    events " << rep.events << " merged " << rep.merged
+              << " closed " << rep.closed << " corrected " << rep.corrected
+              << " lost " << rep.lost << " reopened " << rep.reopened
+              << " dropped " << rep.dropped
+              << ( rep.kept ? " kept" : "" )
+              << ( rep.from_leaf ? " from_leaf" : "" ) << " | restricted "
+              << rep.restricted << " enlarged " << rep.enlarged
+              << " objective " << rep.objective << " invalidated "
+              << rep.invalidated << " unlocalized " << rep.unlocalized
+              << " unclassified " << rep.unclassified << " reevaluated "
+              << rep.reevaluated << " root " << rep.root << std::endl;
+    check( ( rep.seeds + rep.closed == rep.leaves ) &&
+           ( rep.lost <= rep.leaves ) ,
+           name + ": leaves " + std::to_string( rep.leaves ) + ", seeds " +
+           std::to_string( rep.seeds ) + ", closed " +
+           std::to_string( rep.closed ) + ", lost " +
+           std::to_string( rep.lost ) );
     }
    std::cout << "  " << cfg << ( max ? ", max" : ", min" )
              << ": nodes of the re-solves " << total_k

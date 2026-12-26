@@ -1523,6 +1523,8 @@ struct BXContext {
  std::vector< const BXBoxes * > boxes;
  long epoch = 0;                         ///< the epoch of this solve
  long valid = 0;                         ///< the first with this numbering
+ /// with keep, the evaluations of nodes evaluated at an earlier epoch
+ std::atomic< long > reevaluated{ 0 };
 
  /// the sign that turns a value of the Block into one to minimize
  [[nodiscard]] double sign( void ) const { return( minimizing ? 1 : -1 ); }
@@ -1658,8 +1660,11 @@ class BXWorker {
    move_to( n );
   const auto evalStart = std::chrono::steady_clock::now();
   long iters = 0;
-  if( f_c.keep && ( f_i < f_c.boxes.size() ) )
+  if( f_c.keep && ( f_i < f_c.boxes.size() ) ) {
+   if( ( n->epoch >= 0 ) && ( n->epoch < f_c.epoch ) )
+    f_c.reevaluated.fetch_add( 1 , std::memory_order_relaxed );
    record( n );
+   }
   f_c.evaluated.fetch_add( 1 , std::memory_order_relaxed );
   // a node evaluated again under changed data [see stale()] forgets the
   // solution of its previous evaluation
@@ -1971,6 +1976,15 @@ struct BXKept {
  std::vector< long > grown;
  /// the tests of the events of the last re-solve that were false
  std::atomic< std::size_t > excluded{ 0 };
+ // the events told by the last re-solve [see tell()]
+ std::size_t restricted = 0;        ///< RegionRestricted
+ std::size_t enlarged = 0;          ///< RegionEnlarged
+ std::size_t objective = 0;         ///< ObjectiveChanged
+ std::size_t invalidated = 0;       ///< BoundsInvalidated
+ std::size_t unlocalized = 0;       ///< with no test or correction
+ std::size_t unclassified = 0;      ///< Modification no rule refined
+ /// the nodes evaluated by the last search from the root
+ std::uint64_t root = 0;
 
  };  // end( struct( BXKept ) )
 
@@ -2167,7 +2181,8 @@ struct BXBatch {
 /// Objective counts [see counted_weight()], with no change at all if it is
 /// 0; the bounds of a node are those read when it was evaluated, as long
 /// as no change since may have widened them [see BXBatch::valid()]; any
-/// other test is empty, i.e., true on every node
+/// other test is empty, i.e., true on every node; the events are counted
+/// by class in the tree kept [see BXKept]
 
 void tell( BXBatch & b , const Modification & m )
 {
@@ -2187,14 +2202,29 @@ void tell( BXBatch & b , const Modification & m )
       it != b.boxes.index.end() )
    j = it->second;
 
+ // m is unclassified when it tells some event that no rule refines
+ bool told = false;
+ bool refined = false;
+ const auto done = [ & ]( void ) {
+  if( told && ( ! refined ) )
+   ++b.kept.unclassified;
+  };
+
  if( shrink && grow ) {
   inc.on( Inc::BoundsInvalidated{} );
   inc.on( Inc::IncumbentInvalidated{} );
+  ++b.kept.invalidated;
+  told = true;
   }
  else
   if( shrink ) {
    Inc::RegionRestricted r;
-   if( j ) {
+   ++b.kept.restricted;
+   told = true;
+   if( ! j )
+    ++b.kept.unlocalized;
+   else {
+    refined = true;
     const auto J = *j;
     const auto now = b.now[ J ];
     const long v = b.valid( J );
@@ -2211,8 +2241,11 @@ void tell( BXBatch & b , const Modification & m )
    inc.on( std::move( r ) );
    }
   else
-   if( grow )
+   if( grow ) {
     inc.on( Inc::RegionEnlarged{} );
+    ++b.kept.enlarged;
+    told = true;
+    }
 
  // the bounds that may have widened: those of j, none for a Constraint
  // that is no OneVarConstraint or for a Variable, any otherwise
@@ -2227,16 +2260,20 @@ void tell( BXBatch & b , const Modification & m )
 
  const bool up = c & Modification::eObjUp;
  const bool down = c & Modification::eObjDown;
- if( ! ( up || down ) )
+ if( ! ( up || down ) ) {
+  done();
   return;
+  }
  // the factor by which the Objective counts: not being negative, it keeps
  // the direction of the change, and one that counts for nothing changes
  // nothing; if it is not known, no correction but the fair one is given
  const auto ob = objective_Block( m );
  const double w = ob ? counted_weight( b.relax , b.root , ob )
                      : std::numeric_limits< double >::quiet_NaN();
- if( w == 0 )
+ if( w == 0 ) {
+  done();
   return;
+  }
  // the objective of the search, the Block's times sg, cannot decrease:
  // the bounds stay valid
  const bool fair = b.minimizing ? ( ! down ) : ( ! up );
@@ -2249,6 +2286,7 @@ void tell( BXBatch & b , const Modification & m )
   o.correction = [ d ]( const BXNode & ) {
    return( std::optional< double >( d ) );
    };
+  refined = true;
   }
  else {
   // the ColVariable, the change of their coefficient in the search and
@@ -2266,6 +2304,7 @@ void tell( BXBatch & b , const Modification & m )
    else
     t.emplace_back( it->second , sg * w * d , b.valid( it->second ) );
    }
+  refined = refined || known;
   if( known )
    o.correction = [ t , fair ]( const BXNode & n ) {
     const auto none = fair ? std::optional< double >( 0 ) : std::nullopt;
@@ -2287,7 +2326,12 @@ void tell( BXBatch & b , const Modification & m )
      return( std::optional< double >( 0 ) );
      };
   }
+ if( ! o.correction )
+  ++b.kept.unlocalized;
+ ++b.kept.objective;
+ told = true;
  inc.on( std::move( o ) );
+ done();
  }
 
 }  // anonymous namespace
@@ -4416,10 +4460,15 @@ int BranchAndXSolver::SchemeSolve( std::mutex & globalMutex , int K )
               bnxLocalityLockedScan };
   const BXBoxes & b0 = * boxes.front();
   auto kept = std::static_pointer_cast< BXKept >( f_schemeTree );
-  if( kept && ( kept->search == p ) ) {
+  // the time of the repair alone [see KeptTreeRepair]: that of the
+  // re-solve before the search, and that of inc.solve() out of the search
+  double repairTime = 0;
+  const bool resolve = kept && ( kept->search == p );
+  if( resolve ) {
    // a re-solve, at the next epoch; when the Variable or the Constraint
    // change, the numbering of the ColVariable does, and no bounds read
    // before hold [see BXBoxes]
+   const auto repairStart = std::chrono::steady_clock::now();
    ++kept->epoch;
    if( ( b0.size() != kept->tracked ) ||
        ( b0.cons.size() != kept->bounding ) ||
@@ -4431,6 +4480,8 @@ int BranchAndXSolver::SchemeSolve( std::mutex & globalMutex , int K )
     kept->grown.assign( b0.size() , 0 );
     }
    kept->excluded = 0;
+   kept->restricted = kept->enlarged = kept->objective = 0;
+   kept->invalidated = kept->unlocalized = kept->unclassified = 0;
    if( ! told.empty() )             // the nodes are evaluated again
     kept->inc.on( PB::BBNodesUpdated< BXNode >{
      [ minimizing ]( BXNode & n ) {
@@ -4447,6 +4498,7 @@ int BranchAndXSolver::SchemeSolve( std::mutex & globalMutex , int K )
     if( b.all || b.grown[ j ] )
      kept->grown[ j ] = kept->epoch;
    revalue( *kept , told , f_Block , c.sign() , f_RelaxationSolvers );
+   repairTime = seconds_since( repairStart );
    }
   else {                            // from the root
    kept = std::make_shared< BXKept >( o , PB::bb_scheme( bnxScheme ) ,
@@ -4470,11 +4522,38 @@ int BranchAndXSolver::SchemeSolve( std::mutex & globalMutex , int K )
     }
    } guard{ this , *kept };
   kept->t.c = & c;
+  const auto solveStart = std::chrono::steady_clock::now();
   auto sol = kept->inc.solve();
+  const double solveTime = seconds_since( solveStart );
   guard.done = true;
-  const auto & rs = kept->inc.repair_stats();
-  f_keptRepair = KeptTreeRepair{ rs.leaves , rs.seeds ,
-                                 kept->excluded.load() , rs.restarted };
+  if( resolve ) {
+   const auto & rs = kept->inc.repair_stats();
+   auto & r = f_keptRepair;
+   r.events = rs.events;
+   r.merged = rs.merged;
+   r.leaves = rs.leaves;
+   r.seeds = rs.seeds;
+   r.closed = rs.closed;
+   r.corrected = rs.corrected;
+   r.lost = rs.lost;
+   r.reopened = rs.reopened;
+   r.dropped = rs.dropped;
+   r.kept = rs.kept;
+   r.from_leaf = rs.from_leaf;
+   r.restarted = rs.restarted;
+   r.excluded = kept->excluded.load();
+   r.restricted = kept->restricted;
+   r.enlarged = kept->enlarged;
+   r.objective = kept->objective;
+   r.invalidated = kept->invalidated;
+   r.unlocalized = kept->unlocalized;
+   r.unclassified = kept->unclassified;
+   r.reevaluated = std::size_t( c.reevaluated.load() );
+   r.root = kept->root;
+   r.time = repairTime + std::max( 0.0 , solveTime - sol.stats.seconds );
+   }
+  if( ( ! resolve ) || kept->inc.repair_stats().restarted )
+   kept->root = sol.stats.evaluated;
   // the incumbent of the next re-solve, and whether its value can be
   // computed again out of the Objective [see revalue()]
   kept->value = sol.node ? c.sign() * sol.value

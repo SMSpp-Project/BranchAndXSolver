@@ -1299,15 +1299,52 @@ class BranchAndXSolver : public Solver {
 
 /*--------------------------------------------------------------------------*/
  /// what the last compute() did of the tree kept by the scheme explorer
- /// [see SchemeSolve()]
+ /** The counters from events to restarted are those of the repair of the
+  * incremental branch-and-bound of the scheme explorer: the
+  * leaves are either seeds or closed, and the bounds lost are at most the
+  * leaves. The events by class are those that the Modification received
+  * since the last compute() have told the tree [see SchemeSolve()]: a
+  * restriction of the feasible region, an enlargement, a change of the
+  * objective, or a change that may do both, which makes the bounds and the
+  * incumbent unknown; an event is unlocalized when it is a restriction
+  * with no test of the leaves it concerns (one not on the bounds of a
+  * ColVariable) or a change of the objective with no correction of the
+  * bounds, and a Modification is unclassified when it has told some event
+  * but none of the rules on the bounds of a ColVariable, on the shift of a
+  * Function or on the coefficients of a LinearFunction has refined it.
+  * reevaluated counts the evaluations of the nodes evaluated in an earlier
+  * compute(), i.e., of the seeds, apart from those of the nodes new to the
+  * tree; root is the number of the nodes evaluated by the last search from
+  * the root before this compute(), with which the restart compares the
+  * seeds; time is that of the repair alone: the events told, the incumbent
+  * checked and the repair itself, i.e., the time of compute() spent on
+  * the tree out of its search. */
 
  struct KeptTreeRepair {
+  std::size_t events = 0;       ///< the events told
+  std::size_t merged = 0;       ///< ... dropped or merged by coalescing
   std::size_t leaves = 0;       ///< the leaves of the tree kept
   std::size_t seeds = 0;        ///< ... searched again
+  std::size_t closed = 0;       ///< ... kept closed
+  std::size_t corrected = 0;    ///< the bounds moved by a correction
+  std::size_t lost = 0;         ///< the bounds made unknown
+  std::size_t reopened = 0;     ///< the infeasible leaves reopened
+  std::size_t dropped = 0;      ///< the feasible values dropped
+  bool kept = false;            ///< the incumbent survived the changes
+  bool from_leaf = false;       ///< the first incumbent is a leaf's value
+  bool restarted = false;       ///< the search was from the root
   /// the times the test of an event on the bounds of a ColVariable found
   /// that a leaf is not concerned
   std::size_t excluded = 0;
-  bool restarted = false;       ///< the search was from the root
+  std::size_t restricted = 0;   ///< the restrictions told
+  std::size_t enlarged = 0;     ///< the enlargements told
+  std::size_t objective = 0;    ///< the changes of the objective told
+  std::size_t invalidated = 0;  ///< the changes making bounds unknown
+  std::size_t unlocalized = 0;  ///< the events with no test or correction
+  std::size_t unclassified = 0; ///< the Modification no rule refined
+  std::size_t reevaluated = 0;  ///< the evaluations of the seeds
+  std::size_t root = 0;         ///< the nodes of the last root search
+  double time = 0;              ///< the time of the repair alone
   };
 
  /// what the last compute() did of the tree kept by the scheme explorer,
