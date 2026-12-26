@@ -2376,18 +2376,26 @@ void tell( BXBatch & b , const Modification & m )
 /*-------------------------- PROTECTED METHODS -----------------------------*/
 /*--------------------------------------------------------------------------*/
 
+void BranchAndXSolver::read_sense( void )
+{
+ if( ! f_Block )
+  return;
+ BlockLock lck( f_Block , id() , true );
+ f_maximizing = ( f_Block->get_objective_sense() == Objective::eMax );
+ }
+
+/*--------------------------------------------------------------------------*/
+
 double BranchAndXSolver::no_incumbent( void ) const
 {
- return( f_Block->get_objective_sense() == Objective::eMax
-	 ? - Inf< double >() : Inf< double >() );
+ return( f_maximizing ? - Inf< double >() : Inf< double >() );
  }
 
 /*--------------------------------------------------------------------------*/
 
 double BranchAndXSolver::start_incumbent( void ) const
 {
- return( f_Block->get_objective_sense() == Objective::eMax ? lwCutOff
-                                                           : upCutOff );
+ return( f_maximizing ? lwCutOff : upCutOff );
  }
 
 /*--------------------------------------------------------------------------*/
@@ -2396,7 +2404,7 @@ double BranchAndXSolver::start_incumbent( void ) const
 
 Solver::OFValue BranchAndXSolver::get_lb( void )
 {
- if( f_Block->get_objective_sense() == Objective::eMax )
+ if( f_maximizing )
   return( bestBound );                 // the incumbent is a lower bound
  // the whole tree explored, which a proof of infeasibility also requires,
  // proves the incumbent; otherwise the nodes left open bound it
@@ -2409,7 +2417,7 @@ Solver::OFValue BranchAndXSolver::get_lb( void )
 
 Solver::OFValue BranchAndXSolver::get_ub( void )
 {
- if( f_Block->get_objective_sense() == Objective::eMin )
+ if( ! f_maximizing )
   return( bestBound );                 // the incumbent is an upper bound
  // the whole tree explored, which a proof of infeasibility also requires,
  // proves the incumbent; otherwise the nodes left open bound it
@@ -2450,6 +2458,8 @@ int BranchAndXSolver::compute( bool changedvars )
  const double old_open_bound = f_open_bound;
  if( f_state == kStillRunning )
   return( kError );
+ // the sense of the Objective, read once under a read lock
+ read_sense();
  // a relevant Variable whose value has changed changes everything [see
  // outside_changed()]
  if( outside_changed( changedvars ) )
@@ -2469,7 +2479,7 @@ int BranchAndXSolver::compute( bool changedvars )
  f_rampTime = -1;
  v_workerStats.clear();
  // no bound until an exploration says otherwise [see explore()]
- f_open_bound = ( f_Block->get_objective_sense() == Objective::eMax )
+ f_open_bound = f_maximizing
 		  ? Inf< double >()
 		  : -Inf< double >();
  std::mutex globalMutex;
@@ -2509,7 +2519,7 @@ int BranchAndXSolver::compute( bool changedvars )
                                     ( ! f_resumeOpen.empty() ) &&
                                     ( ! astar ) );
  if( ! resume ) {
-  f_fenced_bound.store( f_Block->get_objective_sense() == Objective::eMax
+  f_fenced_bound.store( f_maximizing
 			  ? -Inf< double >()
 			  : Inf< double >() ,
 			std::memory_order_relaxed );
@@ -2579,7 +2589,7 @@ int BranchAndXSolver::compute( bool changedvars )
 		  : treeSolve( globalMutex , resume );
    }
 
-  const bool minimizing = f_Block->get_objective_sense() != Objective::eMax;
+  const bool minimizing = ! f_maximizing;
   const double fenced = f_fenced_bound.load( std::memory_order_relaxed );
   f_open_bound = minimizing ? std::min( f_open_bound , fenced )
 			    : std::max( f_open_bound , fenced );
@@ -2632,8 +2642,7 @@ void BranchAndXSolver::discardTree( ExploringNode * root , OpenList & open ,
  // the global relaxation bound: the best among those of the nodes left open
  // and of the one being evaluated, whose region covers that of its children;
  // with none of them there is no bound
- const bool minimizing =
-  ( f_Block->get_objective_sense() != Objective::eMax );
+ const bool minimizing = ! f_maximizing;
  std::vector< double > bounds;
  if( current )
   bounds.push_back( current->get_bound() );
@@ -4413,8 +4422,7 @@ int BranchAndXSolver::SchemeSolve( std::mutex & globalMutex , int K )
   ~DropWorkers() { bxs->dropWorkerSolvers(); }
   } dropWorkers{ this };
  createWorkerSolvers( Index( K ) );
- const bool minimizing =
-  ( f_Block->get_objective_sense() != Objective::eMax );
+ const bool minimizing = ! f_maximizing;
  BXContext c( relTol , absTol , minimizing , boundingProtocol == Eager ,
               globalMutex , f_deadline , * f_incumbentCell ,
               f_evaluated_nodes );
@@ -4708,8 +4716,7 @@ static const char * const checkpoint_type = "BranchAndXSolverFrontier";
 void BranchAndXSolver::writeCheckpoint( void )
 {
  static const std::string _prfx = "BranchAndXSolver::writeCheckpoint: ";
- const bool minimizing =
-  ( f_Block->get_objective_sense() != Objective::eMax );
+ const bool minimizing = ! f_maximizing;
  NcLock lock;
  netCDF::NcFile f( checkpointFile , netCDF::NcFile::replace );
  f.putAtt( "type" , std::string( checkpoint_type ) );
@@ -4764,8 +4771,7 @@ void BranchAndXSolver::writeCheckpoint( void )
 void BranchAndXSolver::readRestart( void )
 {
  static const std::string _prfx = "BranchAndXSolver::readRestart: ";
- const bool minimizing =
-  ( f_Block->get_objective_sense() != Objective::eMax );
+ const bool minimizing = ! f_maximizing;
 
  // the tree being built, deleted if the file cannot be read
  std::unique_ptr< ExploringNode , void ( * )( ExploringNode * ) > root(

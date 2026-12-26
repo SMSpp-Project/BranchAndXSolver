@@ -524,7 +524,7 @@ class BranchAndXSolver : public Solver {
  BranchAndXSolver() : Solver() , f_RelaxationSolvers() ,
                       f_HeuristicSolvers() , f_state( kUnEval ) ,
                       bestBound( 0 ) , f_open_bound( - Inf< double >() ) ,
-                      bestSolution( nullptr ) ,
+                      f_maximizing( false ) , bestSolution( nullptr ) ,
                       solveType( BestFS ) , maxThreadForSolvers( 1 ) ,
                       boundingProtocol( Eager ) ,
                       maxThread( 1 ) , logVerb( 0 ) , reoptimize( 0 ) ,
@@ -578,6 +578,7 @@ class BranchAndXSolver : public Solver {
   f_state = kUnEval;
   changes = Modification::eModAll;
   if( block ) {
+   read_sense();
    initializeGlobalInformation();
    if( configurationRS )
     applyConfigurationToSolvers();
@@ -1819,6 +1820,9 @@ class BranchAndXSolver : public Solver {
  double bestBound;        ///< the best primal (hence feasible) bound found
  double f_open_bound;     ///< global relaxation bound of the last compute()
 
+ /// whether the Objective of the Block is maximized [see read_sense()]
+ bool f_maximizing;
+
  Solution * bestSolution; ///< the best solution found, valued bestBound
 
  NodeStep f_node_step;    ///< the node given to eEveryNode
@@ -1901,6 +1905,16 @@ class BranchAndXSolver : public Solver {
   f_HeuristicSolvers.clear();
   f_globalInfo.remove_from_Universe( str_GlobalCuts );
   }
+
+/*--------------------------------------------------------------------------*/
+ /// read the sense of the Objective of the Block into f_maximizing
+ /** Called by set_Block() and at the start of compute(), so that the rest
+  * reads f_maximizing, and not the Block. The Block is read under a read
+  * lock, unless the identity of the Solver owns it already; the read lock
+  * fails only if another entity of this thread has the Block locked, and
+  * reading it in the same thread is safe all the same. */
+
+ void read_sense( void );
 
 /*--------------------------------------------------------------------------*/
  /// the value of the incumbent meaning that there is none

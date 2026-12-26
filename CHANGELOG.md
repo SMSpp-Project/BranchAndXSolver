@@ -244,6 +244,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- the sense of the `Objective` of the `Block` is read once, under a read
+  lock unless the identity of the `BranchAndXSolver` owns the `Block`
+  already, by `set_Block()` and at the start of `compute()`
+  (`read_sense()`), and the rest of the solve, `get_lb()`, `get_ub()` and
+  `has_var_solution()` read it from there, where `compute()` read it from
+  the `Block` with no lock
+
 - the `ColVariable` out of the `Block` that `compute( changedvars )`
   compares (`outside_changed()`) are read also out of a new `Function`
   of an `FRowConstraint` or of an `FRealObjective`, whose `Modification`
