@@ -1162,6 +1162,19 @@ class BranchAndXSolver : public Solver {
   }
 
 /*--------------------------------------------------------------------------*/
+ /// inhibit the Modification, or stop inhibiting them
+ /** As Solver::inhibit_Modification(); when the inhibition ends, the
+  * relevant Variable [see compute()] are read again out of the Block at
+  * the next compute() [see outside_changed()], as a Modification lost in
+  * the meantime may have given a Constraint or the Objective others. */
+
+ void inhibit_Modification( bool do_it = true ) override {
+  if( f_no_Mod && ( ! do_it ) )
+   f_outRead = false;
+  Solver::inhibit_Modification( do_it );
+  }
+
+/*--------------------------------------------------------------------------*/
  /// set the "identity" of the BranchAndXSolver and of its inner Solver
  /** Sets the identity of the BranchAndXSolver [see Solver::set_id()] and
   * lends it to the relaxation and heuristic Solver that it drives on its
@@ -1197,10 +1210,10 @@ class BranchAndXSolver : public Solver {
   * but that are not of the Block, nor of a sub-Block of it that is not
   * excluded: the relaxations take each of them as a constant at its value.
   * The BranchAndXSolver finds them by a pass over the Constraint and the
-  * Objective of the Block, made again only when a change may have made
-  * them others, and with changedvars == true compares their values with
-  * those of the last compute() [see outside_changed()]: if one of them
-  * differs the
+  * Objective of the Block, keeps the list up to date by the Modification
+  * that may add some, read in a time linear in what they add, and with
+  * changedvars == true compares their values with those of the last
+  * compute() [see outside_changed()]: if one of them differs the
   * BranchAndXSolver solves from scratch, as after a change of everything:
   * the answer of the last solve, the frontier of a solve stopped by a
   * budget and the tree kept for reoptimization [see intReoptimize and
@@ -2345,20 +2358,38 @@ class BranchAndXSolver : public Solver {
 
 /*--------------------------------------------------------------------------*/
  /// whether a relevant Variable has changed since the last compute()
- /** Reads the relevant Variable [see compute()] with their values into
-  * v_outVars, and returns true if \p changedvars and one of them that was
-  * there at the last compute() has another value now. Which ones they are
-  * is found by a pass over the Constraint and the Objective of the Block
-  * and of its sub-Block that are not excluded, linear in their nonzeros,
-  * the Block of the problem being found by descending the sub-Block [see
-  * excluded_in()]: at the first compute() after set_Block() and after the
-  * outstanding changes that may change them (Variable or Constraint added
-  * or removed, a Function whose Variable change, the Objective, a physical
-  * change, another set of excluded Block). Otherwise the list of the last
-  * pass is reused, and only the values of its Variable are read, which
-  * costs nothing when there are none, the common case. */
+ /** Reads the values of the relevant Variable [see compute()] kept in
+  * v_outVars, and returns true if \p changedvars and one of them has
+  * another value than at the last compute(). The list is kept up to date
+  * by the Modification noted by note_outside(): those that add Variable to
+  * a Constraint or to the Objective, an FRowConstraint added, or a new
+  * Function of an FRowConstraint or of an FRealObjective (whose
+  * Modification says only eModCnsCoef or eModObj), each read in a time
+  * linear in what it adds. The Block is read again, by a pass over the
+  * Constraint and the Objective of the Block and of its sub-Block that are
+  * not excluded, linear in their nonzeros, only at the first compute()
+  * after set_Block(), after a change of everything (a physical change,
+  * another set of excluded Block), after a Variable or a Constraint is
+  * removed or a kind of Constraint other than FRowConstraint is added, and
+  * after the Modification have been inhibited, which may have lost some
+  * [see inhibit_Modification()]; the Block of the problem is found by
+  * descending the sub-Block [see excluded_in()]. A Variable removed from a
+  * Constraint may stay in the list until then, which costs only a
+  * comparison. All this is done in compute(), under the lock of the
+  * Solver and a read lock of the Block (unless the identity of the
+  * BranchAndXSolver owns it), never in add_Modification(), which runs in
+  * the thread of who changes the Block. */
 
  bool outside_changed( bool changedvars );
+
+/*--------------------------------------------------------------------------*/
+ /// note an outstanding Modification for v_outVars [see outside_changed()]
+ /** Called by process_outstanding_Modification() on each Modification,
+  * once the GroupModification have been unpacked: it keeps those that may
+  * add relevant Variable, in O( 1 ), and marks the Block to be read again
+  * on a removal, as it may leave dangling a pointer of a kept one. */
+
+ void note_outside( const sp_Mod & mod );
 
 /*--------------------------------------------------------------------------*/
  /// forget the frontier of a solve stopped by a budget, which a change has
@@ -2742,7 +2773,17 @@ class BranchAndXSolver : public Solver {
  std::vector< std::pair< const ColVariable * , double > > v_outVars;
 
  /// whether v_outVars has been read since the last change of the Block
+ /// that may change it [see outside_changed()]
  bool f_outRead = false;
+
+ /// the Block of the problem at the last reading of v_outVars: f_Block and
+ /// its sub-Block that are not excluded [see outside_changed()]
+ std::unordered_set< const Block * > f_outTree;
+
+ /// the Modification, noted by note_outside(), that may give the
+ /// Constraint or the Objective new relevant Variable, read at the next
+ /// compute() [see outside_changed()]
+ std::vector< sp_Mod > v_outMods;
 
  /// nodes pruned as sub-optimal, to be revisited on an objective change
  std::list< ExploringNode * > subOptimalNodes;

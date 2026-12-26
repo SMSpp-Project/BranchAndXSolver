@@ -244,6 +244,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- the `ColVariable` out of the `Block` that `compute( changedvars )`
+  compares (`outside_changed()`) are read also out of a new `Function`
+  of an `FRowConstraint` or of an `FRealObjective`, whose `Modification`
+  says only that the coefficients have changed, and again
+  after the `Modification` have been inhibited
+  (`inhibit_Modification()`), which may have lost some; the list is kept
+  up to date by the `Modification` that add `Variable` (`note_outside()`),
+  in a time linear in what they add, the `Block` being read again only
+  after a removal or a change of everything, under a read lock unless the
+  identity of the `BranchAndXSolver` owns it
+  (`test_changed_vars_new_function`)
+
 - the branch-and-bound of the schemes with `intBnXIncremental` reads the
   bounds of the nodes of the kept tree out of the `OneVarConstraint` of the
   `Block` and of its sub-`Block` that are not excluded

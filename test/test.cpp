@@ -4755,6 +4755,60 @@ void test_lent_sub_Block( void )
 }  // namespace
 
 /*--------------------------------------------------------------------------*/
+/// the ColVariable out of the Block that a Constraint gets by a new
+/// Function [see FRowConstraint::set_function()], whose Modification says
+/// only that the coefficients have changed, and those that it gets while
+/// the Modification of the BranchAndXSolver are inhibited, whose
+/// Modification is lost, are read [see BranchAndXSolver::compute()]: a
+/// change of their value makes the next compute() solve from scratch
+
+void test_changed_vars_new_function( void )
+{
+ std::cout << "changedvars with a ColVariable that a new Function brings"
+           << std::endl;
+ ColVariable y , w;
+ y.set_value( 1 );
+ w.set_value( 1 );
+ auto inst = make( 7 , false );
+ auto row = std::make_unique< FRowConstraint >();
+ row->set_function( new LinearFunction( LinearFunction::v_coeff_pair{
+                     { & ( *inst.x )[ 0 ] , 1.0 } } ) );
+ row->set_lhs( - INF );
+ row->set_rhs( 100 );
+ inst.block->add_static_constraint( *row , "row" );
+ auto bnx = bnx_of( "BXCfg-reopt.txt" );
+ inst.block->register_Solver( bnx );
+ const double opt = closed_form( inst.data , inst.max );
+ int runs = -1;
+ compute_and_check( bnx , opt , "new Function, first solve" );
+
+ row->set_function( new LinearFunction( LinearFunction::v_coeff_pair{
+                     { & ( *inst.x )[ 0 ] , 1.0 } , { & y , 1.0 } } ) );
+ compute_and_check( bnx , opt , "new Function with y" );
+ compute_and_check( bnx , opt , "new Function, nothing changed" , true ,
+                    & runs );
+ check( runs == 0 , "new Function, nothing changed, and the relaxations "
+        "have been run " + std::to_string( runs ) + " times" );
+ y.set_value( 2 );
+ compute_and_check( bnx , opt , "new Function, y changed" , true , & runs );
+ check( runs > 0 , "y brought by a new Function changed, and the last "
+        "answer has been given" );
+
+ bnx->inhibit_Modification( true );
+ row->set_function( new LinearFunction( LinearFunction::v_coeff_pair{
+                     { & ( *inst.x )[ 0 ] , 1.0 } , { & y , 1.0 } ,
+                     { & w , 1.0 } } ) );
+ bnx->inhibit_Modification( false );
+ compute_and_check( bnx , opt , "Function inhibited, with w" );
+ w.set_value( 2 );
+ compute_and_check( bnx , opt , "Function inhibited, w changed" , true ,
+                    & runs );
+ check( runs > 0 , "w brought by a Function whose Modification was "
+        "inhibited changed, and the last answer has been given" );
+ destroy_with( inst , std::move( row ) );
+ }
+
+/*--------------------------------------------------------------------------*/
 
 int main( void )
 {
@@ -4808,6 +4862,7 @@ int main( void )
   test_excluded_bounds ,
   test_exclusions_after_solve ,
   test_changed_vars ,
+  test_changed_vars_new_function ,
   test_lent_sub_Block ,
   test_partial_results ,
   test_partial_status_range ,

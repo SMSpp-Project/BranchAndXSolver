@@ -58,6 +58,8 @@
 
 #include "FRealObjective.h"
 
+#include "FRowConstraint.h"
+
 #include "LinearFunction.h"
 
 #include "OneVarConstraint.h"
@@ -4914,6 +4916,7 @@ void BranchAndXSolver::process_outstanding_Modification( void )
      add( sub );
     return;
     }
+   note_outside( mod );
    const auto c = mod->changes();
    if( ( Modification::is_physical( c ) &&
          ( ! Modification::changes_variables( c ) ) &&
@@ -4934,26 +4937,135 @@ void BranchAndXSolver::process_outstanding_Modification( void )
 
 /*--------------------------------------------------------------------------*/
 
+void BranchAndXSolver::note_outside( const sp_Mod & mod )
+{
+ // nothing to note while the whole Block is to be read again
+ if( ! f_outRead )
+  return;
+ const auto m = mod.get();
+ // a removal may leave a pointer of a noted Modification dangling: the
+ // Block is read again, which also forgets the removed Variable
+ if( auto ad = dynamic_cast< const BlockModAD * >( m ) ) {
+  if( ! ad->is_added() ) {
+   f_outRead = false;
+   v_outMods.clear();
+   }
+  else
+   if( ! ad->is_variable() )   // added Constraint, an added Variable
+    v_outMods.push_back( mod );  // being in no Constraint yet
+  return;
+  }
+ if( auto fv = dynamic_cast< const FunctionModVars * >( m ) ) {
+  if( fv->added() )
+   v_outMods.push_back( mod );
+  else {                        // removed or substituted Variable
+   f_outRead = false;
+   v_outMods.clear();
+   }
+  return;
+  }
+ if( auto rm = dynamic_cast< const FRowConstraintMod * >( m ) ) {
+  if( rm->type() == FRowConstraintMod::eFunctionChanged )
+   v_outMods.push_back( mod );
+  return;
+  }
+ if( auto om = dynamic_cast< const FRealObjectiveMod * >( m ) )
+  if( om->type() == FRealObjectiveMod::eFunctionChanged )
+   v_outMods.push_back( mod );
+
+ }  // end( BranchAndXSolver::note_outside )
+
+/*--------------------------------------------------------------------------*/
+
 bool BranchAndXSolver::outside_changed( bool changedvars )
 {
- // what may change the Variable that the Constraint and the Objective
- // have: a Variable or a Constraint added or removed (a Function whose
- // Variable change says eModVarSet [see FunctionModVars]), the Objective
- // (say, a new Function of it), a physical change, or everything (a new
- // Block, another set of excluded Block)
- static constexpr auto reread = Modification::eModPhys |
-                                Modification::eModVarSet |
-                                Modification::eModCnsSet |
-                                Modification::eModObj;
+ // a change of everything (a new Block, another set of excluded Block, a
+ // physical change or one that the tree does not survive) reads the Block
+ // again
+ if( changes == Modification::eModAll ) {
+  f_outRead = false;
+  v_outMods.clear();
+  }
+
+ // the Block is read under a read lock, unless the identity of the
+ // Solver owns it already (say, one lent by a LagBFunction); the read lock
+ // fails only if another entity of this thread has the Block locked, and
+ // reading it in the same thread is safe all the same
+ std::optional< BlockLock > lck;
+
+ const auto take = [ & ]( const ThinVarDepInterface & t ) {
+  for( Index i = 0 ; i < t.get_num_active_var() ; ++i )
+   if( auto v = dynamic_cast< const ColVariable * >( t.get_active_var( i ) ) )
+    if( ! f_outTree.count( v->get_Block() ) )
+     v_outVars.emplace_back( v , v->get_value() );
+  };
+
  bool changed = false;
- if( f_outRead && ! ( changes & reread ) ) {
-  // the same Variable, maybe not the same values
-  for( auto & [ v , x ] : v_outVars )
-   if( const double y = v->get_value() ; y != x ) {
-    changed = true;
-    x = y;
+ if( f_outRead ) {
+  // the Variable that the noted Modification bring, in O( what they add ),
+  // the ColVariable of a kind of added Constraint that is not known
+  // making the Block be read again
+  if( ! v_outMods.empty() ) {
+   lck.emplace( f_Block , id() , true );
+   const auto in = [ & ]( const Block * b ) {
+    return( f_outTree.count( b ) > 0 );
+    };
+   for( const auto & mod : v_outMods ) {
+    const auto m = mod.get();
+    if( auto ad = dynamic_cast< const BlockModAdd< FRowConstraint > * >(
+                                                                       m ) ) {
+     for( auto c : ad->added() )
+      if( in( c->get_Block() ) )
+       take( *c );
+     continue;
+     }
+    if( dynamic_cast< const BlockModAD * >( m ) ) {
+     f_outRead = false;
+     break;
+     }
+    if( auto fv = dynamic_cast< const FunctionModVars * >( m ) ) {
+     const auto o = fv->function()->get_Observer();
+     Block * b = nullptr;
+     if( auto c = dynamic_cast< const Constraint * >( o ) )
+      b = c->get_Block();
+     else
+      if( auto ob = dynamic_cast< const Objective * >( o ) )
+       if( ! is_objective_excluded( ob->get_Block() ) )
+        b = ob->get_Block();
+     if( ! b ) {               // a Function inside something else
+      f_outRead = false;
+      break;
+      }
+     if( in( b ) )
+      for( auto v : fv->vars() )
+       if( auto cv = dynamic_cast< const ColVariable * >( v ) )
+        if( ! in( cv->get_Block() ) )
+         v_outVars.emplace_back( cv , cv->get_value() );
+     continue;
+     }
+    if( auto rm = dynamic_cast< const FRowConstraintMod * >( m ) ) {
+     if( in( rm->constraint()->get_Block() ) )
+      take( *rm->constraint() );
+     continue;
+     }
+    if( auto om = dynamic_cast< const FRealObjectiveMod * >( m ) ) {
+     const auto b = om->of()->get_Block();
+     if( in( b ) && ! is_objective_excluded( b ) )
+      take( *om->of() );
+     }
     }
-  return( changedvars && changed );
+   v_outMods.clear();
+   }
+
+  if( f_outRead ) {
+   // the same Variable, maybe not the same values
+   for( auto & [ v , x ] : v_outVars )
+    if( const double y = v->get_value() ; y != x ) {
+     changed = true;
+     x = y;
+     }
+   return( changedvars && changed );
+   }
   }
 
  // the Variable may be others: they are read again, and those that were
@@ -4963,33 +5075,27 @@ bool BranchAndXSolver::outside_changed( bool changedvars )
   for( const auto & [ v , x ] : v_outVars )
    old.emplace( v , x );
  v_outVars.clear();
+ v_outMods.clear();
+ if( ! lck )
+  lck.emplace( f_Block , id() , true );
 
  // the Block of the problem: f_Block and its sub-Block that are not
  // excluded, found by descending the sub-Block rather than by climbing
  // the fathers, as a sub-Block that a Solver holds for a time under a
  // Block of its own (say, a component of LagrangianDualSolver) has that
  // Block as father [see excluded_in()]
- std::unordered_set< const Block * > tree;
+ f_outTree.clear();
  std::vector< Block * > blocks;
  std::function< void( Block * ) > descend = [ & ]( Block * b ) {
   if( get_excluded_blocks().count( b ) )
    return;
-  tree.insert( b );
+  f_outTree.insert( b );
   blocks.push_back( b );
   for( auto n : b->get_nested_Blocks() )
    if( n )
     descend( n );
   };
  descend( f_Block );
- const auto inside = [ & ]( const Variable * v ) {
-  return( tree.count( v->get_Block() ) > 0 );
-  };
- const auto take = [ & ]( const ThinVarDepInterface & t ) {
-  for( Index i = 0 ; i < t.get_num_active_var() ; ++i )
-   if( auto v = dynamic_cast< const ColVariable * >( t.get_active_var( i ) ) )
-    if( ! inside( v ) )
-     v_outVars.emplace_back( v , v->get_value() );
-  };
  for( auto b : blocks ) {
   b->for_each_constraint_group( [ & ]( const BaseGroup & g ) {
    g.for_each( std::function< void( Constraint & ) >(

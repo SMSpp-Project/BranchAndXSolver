@@ -234,7 +234,10 @@ by another solver cannot be published as that incumbent.
 `test_changed_vars` gives the `Block` a `Constraint` with a `ColVariable`
 that is not of the `Block`: a `compute()` after a change of its value solves
 from scratch with `changedvars` true, and gives the last answer with
-`changedvars` false or with nothing changed, also with the tree kept.
+`changedvars` false or with nothing changed, also with the tree kept;
+`test_changed_vars_new_function` gives the `ColVariable` by a new `Function`
+of the `Constraint`, also while the `Modification`s of the
+`BranchAndXSolver` are inhibited.
 `test_lent_sub_Block` gives a sub-`Block` another father, as
 `LagrangianDualSolver` does with the components it holds: its `ColVariable`
 stay of the problem, and its exclusion reaches the inner Solver of the copies
