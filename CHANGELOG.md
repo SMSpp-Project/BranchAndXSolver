@@ -150,7 +150,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `FlagLock` of SMS++, which does the same, rather than by a private copy of
   it (`ModLock`)
 
-- PBeFS at the commit `f2c68a0` (`BXS_PBEFS_COMMIT`), with ADS at `832fea8`
+- PBeFS at the commit `96bdaeb` (`BXS_PBEFS_COMMIT`), with ADS at `832fea8`
 
 - breaking: the parameters of the parallel branch-and-bound schemes are
   named after the Solver: `strBnXScheme`, `intBnXSpawnDepth`,
