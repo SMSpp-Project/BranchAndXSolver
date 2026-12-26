@@ -244,6 +244,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `set_Block()`, and the change of the `BlockSolverConfig` of the inner
+  `Solver`, delete the `Solver` of the `BlockSolverConfig` just made when
+  its `ComputeConfig` or its `set_Block()` throws, which was leaked
+
 - the sense of the `Objective` of the `Block` is read once, under a read
   lock unless the identity of the `BranchAndXSolver` owns the `Block`
   already, by `set_Block()` and at the start of `compute()`

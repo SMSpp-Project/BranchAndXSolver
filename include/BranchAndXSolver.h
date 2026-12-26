@@ -2231,7 +2231,10 @@ class BranchAndXSolver : public Solver {
           "applyConfigurationToSolvers: configurationRS or f_Block not set"
           ) );
   for( Index i = 0 ; i < configurationRS->num_ComputeConfig() ; ++i ) {
-   auto slvr = Solver::new_Solver( configurationRS->get_SolverName( i ) );
+   // deleted if anything throws before it is in v_created
+   std::unique_ptr< Solver > made(
+			 Solver::new_Solver( configurationRS->get_SolverName( i ) ) );
+   auto slvr = made.get();
    if( auto cfg = configurationRS->get_SolverConfig( i ) )
     slvr->set_ComputeConfig( cfg );
    pass_exclusions( slvr , f_Block );
@@ -2241,6 +2244,7 @@ class BranchAndXSolver : public Solver {
    if( f_id != this )  // the identity lent to the BranchAndXSolver
     slvr->set_id( f_id );
    v_created.push_back( slvr );
+   made.release();
    // the traits are discovered on the Solver by cross-cast [see
    // ChangeSolver.h] and kept alongside the Solver personality
    if( auto rs = dynamic_cast< RelaxationSolver * >( slvr ) ) {
