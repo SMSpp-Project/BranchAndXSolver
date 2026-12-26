@@ -612,6 +612,23 @@ static bool computeAllParallel( const std::vector< SolverPtr > & slvrs ,
                                 Deadline deadline );
 
 /*--------------------------------------------------------------------------*/
+/// whether any of the Solver of \p slvrs has an identity other than its own
+/** A Solver with an identity lent [see BranchAndXSolver::set_id()] finds a
+ * Block owned by the lender owned by itself, and its lock() of it changes
+ * nothing; several of them computed concurrently would then all write the
+ * Block at once, hence they are computed one at a time [see
+ * computeRelaxations() and computeHeuristic()]. */
+
+template< typename SolverPtr >
+static bool identity_lent( const std::vector< SolverPtr > & slvrs )
+{
+ for( const auto & p : slvrs )
+  if( p.second->id() != static_cast< void * >( p.second ) )
+   return( true );
+ return( false );
+ }
+
+/*--------------------------------------------------------------------------*/
 /// store in \p certs, if any, the certificate of the i-th relaxation, which
 /// has just been computed at the node with return code \p z
 static void take_certificate( std::vector< BoundCertificate * > * certs ,
@@ -633,7 +650,9 @@ static void take_certificate( std::vector< BoundCertificate * > * certs ,
  * bound when its certificate proves the cutoff, or kInfeasible, and the node
  * is fenced as infeasible. With \p nThreads > 1 (and no shared incumbent
  * lock) the several relaxations are computed concurrently, bit-identically to
- * the serial reduction [see computeAllParallel()]. With \p certs, the
+ * the serial reduction [see computeAllParallel()], unless one has an
+ * identity lent, when they are computed one at a time [see
+ * identity_lent()]. With \p certs, the
  * certificate of the bound that each relaxation computed at the node gives
  * [see RelaxationSolver::get_bound_certificate()] is stored in the position
  * of the relaxation, nullptr for those not computed. With \p iters, the
@@ -768,7 +787,8 @@ static int computeRelaxations(
 
  int partial_status = Solver::kOK;
  bool skipped = false;
- if( nThreads > 1 && f_RelaxationSolvers->size() > 1 && ! incumbentMutex ) {
+ if( nThreads > 1 && f_RelaxationSolvers->size() > 1 && ! incumbentMutex &&
+     ! identity_lent( *f_RelaxationSolvers ) ) {
   const auto n = f_RelaxationSolvers->size();
   std::vector< int > statuses( n , INT_MIN );
   std::vector< char > ran( n , 0 );
@@ -822,7 +842,8 @@ static int computeRelaxations(
 /// compute the heuristics at the current node
 /** Computes every heuristic ChangeSolver at the current node, updating the
  * incumbent bestBound / bestSol when improved; sets \p toPrune when the
- * node can be discarded.
+ * node can be discarded. With \p nThreads > 1 they are computed as the
+ * relaxations are [see computeRelaxations()].
  *  @return the sol_type [see Solver.h] of the computation */
 
 static int computeHeuristic(
@@ -837,7 +858,7 @@ static int computeHeuristic(
  // parallel evaluation of the (several) heuristics of this node, bit-identical
  // to the serial path below [see computeRelaxations()]
  if( ( nThreads > 1 ) && ( f_HeuristicSolvers->size() > 1 ) &&
-     ( ! incumbentMutex ) ) {
+     ( ! incumbentMutex ) && ( ! identity_lent( *f_HeuristicSolvers ) ) ) {
   const std::size_t n = f_HeuristicSolvers->size();
   std::vector< int > zs( n , INT_MIN );   // INT_MIN: not computed (early stop)
   std::vector< char > ran( n , 0 );

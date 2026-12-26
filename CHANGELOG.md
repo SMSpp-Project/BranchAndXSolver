@@ -306,7 +306,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   their creation and give it back when detached: with an identity lent, a
   `Block` owned by its entity was found locked by someone else by those
   `Solver` that lock it, e.g., `BoxSolver`; the case "parallel solve,
-  identity lent" of the unit test checks it
+  identity lent" of the unit test checks it. With an identity lent, the
+  relaxation and heuristic `Solver` of a node are computed one at a time
+  also with `intThreadForDifferentSolvers` > 1, since their `lock()` of the
+  `Block`, owned by the lender, changes nothing and concurrently they would
+  write it at once; the case "parallel relaxations, identity lent" checks
+  that no two of them are in `compute()` together
 
 - `add_Modification()` forwards nothing to the inner `Solver` while the
   `Modification` of the `BranchAndXSolver` are inhibited

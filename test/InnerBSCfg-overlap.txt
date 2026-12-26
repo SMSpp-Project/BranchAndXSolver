@@ -1,0 +1,30 @@
+# - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+# - - - - - - - - - - - -   InnerBSCfg-overlap.txt  - - - - - - - - - - - - -
+#
+# BlockSolverConfig of the inner Solver of the BranchAndXSolver in test.cpp:
+# two BoxOverlap, the BoxRelaxation that records how many of its kind are
+# in compute() at once, so that the relaxations of a node evaluated in
+# parallel can be seen to be computed one at a time when they have an
+# identity lent. No ComputeConfig: the Solver keep their defaults.
+#
+# - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+# - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+
+BlockSolverConfig     # exact type of the Configuration object
+
+1  # the BlockSolverConfig is a "differential" one: values are being set
+
+2  # number of (the names of) Solver in this BlockSolverConfig
+# now all the names of the Solver - - - - - - - - - - - - - - - - - - - - - -
+BoxOverlap     # name of 1st Solver
+BoxOverlap     # name of 2nd Solver
+
+0  # number of ComputeConfig in this BlockSolverConfig
+
+# now all the ComputeConfig
+# [none]
+# end of BlockSolverConfig - - - - - - - - - - - - - - - - - - - - - - - - -
+
+# - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+# - - - - - - - - - - -   END InnerBSCfg-overlap.txt  - - - - - - - - - - - -
+# - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -

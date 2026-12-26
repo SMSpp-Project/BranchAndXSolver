@@ -563,6 +563,37 @@ class BoxSlow : public BoxRelaxation
 
 SMSpp_insert_in_factory_cpp_0( BoxSlow );
 
+/// a BoxRelaxation that records how many of its kind are in compute() at
+/// once, each staying there 1 millisecond
+
+class BoxOverlap : public BoxRelaxation
+{
+ public:
+ int compute( bool changedvars = true ) override {
+  const int now = ++active;
+  for( int seen = most ; ( now > seen ) &&
+	 ( ! most.compare_exchange_weak( seen , now ) ) ; ) {}
+  std::this_thread::sleep_for( std::chrono::milliseconds( 1 ) );
+  int status;
+  try {
+   status = BoxRelaxation::compute( changedvars );
+   }
+  catch( ... ) {
+   --active;
+   throw;
+   }
+  --active;
+  return( status );
+  }
+ /// those in compute() now, and the most there have been at once
+ static inline std::atomic< int > active = 0 , most = 0;
+
+ private:
+ SMSpp_insert_in_factory_h;
+ };
+
+SMSpp_insert_in_factory_cpp_0( BoxOverlap );
+
 /// the BoxRelaxation whose branching Changes are GroupChange, which cannot
 /// be read back [see GroupChange::deserialize()]
 class BoxGroupBranch : public BoxRelaxation
@@ -3243,6 +3274,38 @@ void test_parallel_generated_weighted_copy( void )
  }
 
 /*--------------------------------------------------------------------------*/
+/// the relaxations of a node evaluated in parallel [see
+/// intThreadForDifferentSolvers] on a Block owned by the entity whose
+/// identity is lent to the BranchAndXSolver, and hence to them, are
+/// computed one at a time, since their lock() of the Block changes nothing
+/// [see BranchAndXSolver::set_id()], and the Block stays owned
+
+void test_parallel_solvers_identity_lent( void )
+{
+ std::cout << "relaxations of a node in parallel, identity lent"
+           << std::endl;
+ static int owner = 0;
+ auto inst = make_copyable( 7 , false , 10 );
+ auto bnx = new_bnx( "InnerBSCfg-overlap.txt" );
+ set_int( bnx , "intSolveMethod" , BranchAndXSolver::DFS );
+ set_int( bnx , "intThreadForDifferentSolvers" , 2 );
+ inst.block->register_Solver( bnx );
+ check( inst.block->lock( & owner ) , "lent identity: lock() failed" );
+ bnx->set_id( & owner );
+ BoxOverlap::most = 0;
+ solve_and_check( bnx , inst , "parallel relaxations, identity lent" );
+ check( BoxOverlap::most == 1 , "parallel relaxations, identity lent: " +
+	std::to_string( BoxOverlap::most.load() ) + " computed at once" );
+ const bool owned = inst.block->is_owned_by( & owner );
+ check( owned , "parallel relaxations, identity lent: the Block is taken "
+	"from its owner" );
+ if( owned )
+  inst.block->unlock( & owner );
+ bnx->set_id();
+ destroy( inst );
+ }
+
+/*--------------------------------------------------------------------------*/
 /// the copies of the Block of a parallel exploration are made with the
 /// Block read_lock()-ed with the identity of the BranchAndXSolver [see
 /// BranchAndXSolver::copy_of_Block()]: a Block owned by the entity whose
@@ -4733,6 +4796,7 @@ int main( void )
   test_parallel_weighted_copy ,
   test_parallel_generated_weighted_copy ,
   test_parallel_copy_locked_Block ,
+  test_parallel_solvers_identity_lent ,
   test_cutoff_without_incumbent ,
   test_inner_time_budget ,
   test_bad_certificates ,

@@ -253,7 +253,8 @@ namespace SMSpp_di_unipi_it
  * Solver of all the workers are of the same classes, hence the State of
  * one is given to another). Across the Solver of a node [see
  * intThreadForDifferentSolvers], the compute() of the several relaxations
- * and heuristics are run concurrently while the reduction of their results
+ * and heuristics are run concurrently (one at a time if they have an
+ * identity lent [see set_id()]) while the reduction of their results
  * (incumbent, tightest bound, pruning) stays serial, and therefore the
  * outcome is that of the serial code, but for a node found empty by one
  * relaxation, which is fenced without using the true solutions of the
@@ -676,7 +677,9 @@ class BranchAndXSolver : public Solver {
   *   reduced in the order of the serial path, which gives its outcome but
   *   for a node found empty by one relaxation, fenced without using the
   *   true solutions of the others. Active in all the (serial-tree)
-  *   explorations but for an eager root, which is evaluated serially.
+  *   explorations but for an eager root, which is evaluated serially, and
+  *   but for inner Solver with an identity lent [see set_id()], which are
+  *   computed one at a time.
   *
   * - intMaxNodes [no limit]: the budget of tree nodes a solve may explore;
   *   <= 0 means no limit. It is the enumerative counterpart of the inherited
@@ -1168,7 +1171,11 @@ class BranchAndXSolver : public Solver {
   * locked by someone else. The inner Solver created afterwards get the
   * identity at their creation, and give it back when they are detached
   * from the Block; those of the workers of the parallel exploration work
-  * on copies of the Block, which nobody else owns, and keep their own. */
+  * on copies of the Block, which nobody else owns, and keep their own.
+  * With an identity lent, the relaxation and heuristic Solver of a node
+  * are computed one at a time [see intThreadForDifferentSolvers], since
+  * their lock() of the Block, owned by the lender, changes nothing, and
+  * concurrently they would write it at once. */
 
  void set_id( void * id = nullptr ) override {
   Solver::set_id( id );

@@ -210,6 +210,7 @@ The additional configurations, read from this directory, are:
 | [InnerBSCfg-mixed-partial.txt](InnerBSCfg-mixed-partial.txt) | Usable and bound-only results are combined in either solver order, serially and in parallel. |
 | [InnerBSCfg-near-bound.txt](InnerBSCfg-near-bound.txt) | Closing within tolerance must retain the computed bound. |
 | [InnerBSCfg-infinite-bound.txt](InnerBSCfg-infinite-bound.txt) | A bound of +Inf (-Inf when maximizing) makes the root infeasible, even with no incumbent. |
+| [InnerBSCfg-overlap.txt](InnerBSCfg-overlap.txt) | Two relaxations that record how many are computed at once: with an identity lent, those of a node evaluated in parallel are computed one at a time. |
 | [InnerBSCfg-parallel-partial.txt](InnerBSCfg-parallel-partial.txt) | Bound-only results retain their bounds and the first unresolved status. |
 | [InnerBSCfg-partial.txt](InnerBSCfg-partial.txt) | Return-code boundaries, missing bounds or solutions, sufficiently advanced results, and resumption. |
 | [InnerBSCfg-exclusions.txt](InnerBSCfg-exclusions.txt) | The sets given to `set_excluded_blocks()` and `set_excluded_objectives()` of the `BranchAndXSolver`, before and after it is registered, reach its inner Solver. |
