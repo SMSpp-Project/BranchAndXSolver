@@ -250,6 +250,14 @@ class BoxBase : public BoxSolver {
  /// solve has evaluated
  static inline std::atomic< int > n_compute = 0;
 
+ /// the Modification passed to all the BoxBase so far by add_Modification()
+ static inline std::atomic< int > n_mod = 0;
+
+ void add_Modification( sp_Mod & mod ) override {
+  ++n_mod;
+  BoxSolver::add_Modification( mod );
+  }
+
  };  // end( class( BoxBase ) )
 
 /*--------------------------------------------------------------------------*/
@@ -3599,6 +3607,35 @@ void test_objective_change( void )
  }
 
 /*--------------------------------------------------------------------------*/
+/// a BranchAndXSolver whose Modification are inhibited, as a Solver that
+/// drives it does while it changes the Block itself [see
+/// Solver::inhibit_Modification()], passes none of them to its inner
+/// Solver, which it does otherwise
+
+void test_inhibited_Modification( void )
+{
+ std::cout << "inhibited Modification" << std::endl;
+ auto inst = make( 7 , false );
+ auto bnx = new_bnx();
+ inst.block->register_Solver( bnx );
+ solve_and_check( bnx , inst , "before the changes" );
+
+ bnx->inhibit_Modification( true );
+ const int before = BoxBase::n_mod;
+ inst.data[ 0 ].b += 5;
+ inst.f->modify_term( 0 , inst.data[ 0 ].b , inst.data[ 0 ].q );
+ check( BoxBase::n_mod == before , "an inhibited Modification has reached "
+	"the inner Solver" );
+
+ bnx->inhibit_Modification( false );
+ inst.data[ 0 ].b -= 5;
+ inst.f->modify_term( 0 , inst.data[ 0 ].b , inst.data[ 0 ].q );
+ check( BoxBase::n_mod > before , "a Modification has not reached the "
+	"inner Solver" );
+ destroy( inst );
+ }
+
+/*--------------------------------------------------------------------------*/
 /// a Variable that becomes integer, a restriction which the retained tree
 /// survives, and one that becomes continuous, which it does not, its
 /// leaves no longer covering the region; the branching treats every
@@ -4207,6 +4244,7 @@ int main( void )
   test_parameters ,
   test_detach_reattach ,
   test_objective_change ,
+  test_inhibited_Modification ,
   test_integrality_change ,
   test_incremental ,
   test_incremental_weighted_objective ,

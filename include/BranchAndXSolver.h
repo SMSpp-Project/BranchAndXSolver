@@ -1092,9 +1092,13 @@ class BranchAndXSolver : public Solver {
  /// receive a Modification and forward it to the (private) inner Solver
  /** The Modification is passed to each of the inner Solver that reads its
   * kind [see Modification::is_of_concern_to()], as the Block would do if they
-  * were registered to it. */
+  * were registered to it, unless the Modification of this Solver are
+  * inhibited [see Solver::inhibit_Modification()], in which case neither
+  * this Solver nor its inner ones see it. */
 
  void add_Modification( sp_Mod & mod ) override {
+  if( f_no_Mod )
+   return;
   Solver::add_Modification( mod );
   for( auto slvr : v_created )
    if( mod->is_of_concern_to( slvr->concerned_by() ) )

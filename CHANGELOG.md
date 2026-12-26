@@ -226,6 +226,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `add_Modification()` forwards nothing to the inner `Solver` while the
+  `Modification` of the `BranchAndXSolver` are inhibited
+  (`inhibit_Modification()`), as `Solver::add_Modification()` then
+  discards it: a `Solver` that drives it, say `LagrangianDualSolver` with
+  its `UpdateSolver`, does not count those changes, while the inner
+  `Solver` saw them
+
 - The checkpoint file is written and read under the `NcLock` of SMS++,
   since other threads (say, those of the `Solver` of the nodes) may read
   or write netCDF at the same time

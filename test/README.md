@@ -124,6 +124,8 @@ The cases are:
 - a change of the `Objective` between two `compute()`, solving from scratch
   and reoptimizing the retained tree (`intReoptimize`), and a `compute()` with
   nothing changed;
+- a change of the `Objective` while the `Modification` of the `Solver` are
+  inhibited (`inhibit_Modification()`), which reaches no inner `Solver`;
 - a change of variable integrality, retaining the tree when valid and
   rebuilding it when necessary, with the result compared against a solve
   from scratch;
