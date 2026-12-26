@@ -262,6 +262,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   solve, which could fence a node with a wrong bound; `batch-reopt-switch`
   of the suite `BinaryKnapsackBlock` checks it
 
+- `BranchAndXSolver::set_id()` lends the identity of the
+  `BranchAndXSolver` to the relaxation and heuristic `Solver` that it drives
+  on its `Block` (by `Solver::lend_id()`), and those created later get it at
+  their creation and give it back when detached: with an identity lent, a
+  `Block` owned by its entity was found locked by someone else by those
+  `Solver` that lock it, e.g., `BoxSolver`; the case "parallel solve,
+  identity lent" of the unit test checks it
+
 - `add_Modification()` forwards nothing to the inner `Solver` while the
   `Modification` of the `BranchAndXSolver` are inhibited
   (`inhibit_Modification()`), as `Solver::add_Modification()` then

@@ -3202,9 +3202,11 @@ void test_parallel_generated_weighted_copy( void )
 /// the copies of the Block of a parallel exploration are made with the
 /// Block read_lock()-ed with the identity of the BranchAndXSolver [see
 /// BranchAndXSolver::copy_of_Block()]: a Block owned by the entity whose
-/// identity is lent to it is solved, and stays owned, while one owned by
-/// another entity of the same thread makes compute() throw
-/// std::runtime_error and is left to that entity
+/// identity is lent to it is solved, its relaxation and heuristic Solver
+/// (BoxSolver, which lock() the Block to write its Variable) having the
+/// identity lent as well [see BranchAndXSolver::set_id()], and stays owned,
+/// while one owned by another entity of the same thread makes compute()
+/// throw std::runtime_error and is left to that entity
 
 void test_parallel_copy_locked_Block( void )
 {

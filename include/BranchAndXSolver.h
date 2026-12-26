@@ -1145,6 +1145,23 @@ class BranchAndXSolver : public Solver {
     slvr->add_Modification( mod );
   }
 
+/*--------------------------------------------------------------------------*/
+ /// set the "identity" of the BranchAndXSolver and of its inner Solver
+ /** Sets the identity of the BranchAndXSolver [see Solver::set_id()] and
+  * lends it to the relaxation and heuristic Solver that it drives on its
+  * Block [see Solver::lend_id()], which with \p id == nullptr take their
+  * own back: a Block owned by the entity whose identity is lent to the
+  * BranchAndXSolver is then found owned by them as well, rather than
+  * locked by someone else. The inner Solver created afterwards get the
+  * identity at their creation, and give it back when they are detached
+  * from the Block; those of the workers of the parallel exploration work
+  * on copies of the Block, which nobody else owns, and keep their own. */
+
+ void set_id( void * id = nullptr ) override {
+  Solver::set_id( id );
+  Solver::lend_id( v_created , id );
+  }
+
 /** @} ---------------------------------------------------------------------*/
 /*--------------------- METHODS FOR SOLVING THE MODEL ----------------------*/
 /*--------------------------------------------------------------------------*/
@@ -1821,6 +1838,7 @@ class BranchAndXSolver : public Solver {
   bestSolution = nullptr;
   bestBound = 0;
   for( auto slvr : v_created ) {
+   slvr->set_id();  // the identity lent [see set_id()] is taken back
    slvr->set_Block( nullptr );
    delete slvr;
    }
@@ -2133,6 +2151,8 @@ class BranchAndXSolver : public Solver {
    slvr->set_Block( f_Block );
    if( f_log )
     slvr->set_log( f_log );
+   if( f_id != this )  // the identity lent to the BranchAndXSolver
+    slvr->set_id( f_id );
    v_created.push_back( slvr );
    // the traits are discovered on the Solver by cross-cast [see
    // ChangeSolver.h] and kept alongside the Solver personality
