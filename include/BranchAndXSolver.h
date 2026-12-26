@@ -58,12 +58,14 @@
 #include <chrono>
 #include <climits>
 #include <cmath>
+#include <functional>
 #include <limits>
 #include <list>
 #include <memory>
 #include <mutex>
 #include <queue>
 #include <typeinfo>
+#include <unordered_set>
 #include <vector>
 
 #include "AbstractBlock.h"
@@ -251,7 +253,8 @@ namespace SMSpp_di_unipi_it
  * Solver of all the workers are of the same classes, hence the State of
  * one is given to another). Across the Solver of a node [see
  * intThreadForDifferentSolvers], the compute() of the several relaxations
- * and heuristics are run concurrently while the reduction of their results
+ * and heuristics are run concurrently (one at a time if they have an
+ * identity lent [see set_id()]) while the reduction of their results
  * (incumbent, tightest bound, pruning) stays serial, and therefore the
  * outcome is that of the serial code, but for a node found empty by one
  * relaxation, which is fenced without using the true solutions of the
@@ -384,7 +387,15 @@ class BranchAndXSolver : public Solver {
    * the frontier has a bound, and the certificates kept with it [see
    * ExploringNode::get_certificates()] a value, valid under the data of
    * that solve, either because it has been evaluated under them or because
-   * it has been shifted to them. Since each node of the frontier is
+   * it has been shifted to them. A certificate is dropped at a change
+   * under which it is not shifted (each one with 1, and those of an
+   * infeasible node that stays fenced) and when its node is evaluated with
+   * 1, so that a later solve with 2 never shifts a certificate given under
+   * older data. All of them are dropped so, since a RelaxationSolver adds
+   * to a certificate only the changes since its last compute() [see
+   * RelaxationSolver::shifted_bound()], and the driver cannot tell one
+   * that would survive a change it misses, which no RelaxationSolver of
+   * the library gives at present. Since each node of the frontier is
    * evaluated at most once, as with 1, and only if its new bound does not
    * fence it, the evaluations of the frontier are never more than with 1;
    * those of the rest of the exploration may differ either way, the
@@ -591,6 +602,49 @@ class BranchAndXSolver : public Solver {
   }
 
 /*--------------------------------------------------------------------------*/
+ /// the sub-Block to ignore, also for the inner Solver
+ /** BranchAndXSolver does not read the Block itself, its RelaxationSolver
+  * do, and it branches as they say: the set [see
+  * Solver::set_excluded_blocks()] is passed on to the inner Solver created
+  * out of the BlockSolverConfig, and to those that are created later, also
+  * on the copies of the Block of a parallel exploration, where each Block
+  * of the set is the one in the same position of the tree of the copy [see
+  * createWorkerSolvers()]. As for any Solver, the set has to be given
+  * before set_Block(): an inner Solver that has already loaded its problem
+  * takes it as Solver::set_excluded_blocks() says. A Modification of an
+  * excluded sub-Block still counts as a change of the data for the tree
+  * kept for reoptimization [see keeps_tree()]. A set other than the one
+  * the BranchAndXSolver has counts as a change of everything: the tree
+  * kept, the certificates of its nodes and the frontier of a solve stopped
+  * by a budget are dropped, and the next compute() solves from scratch,
+  * since the bounds of the nodes are those of the problem without the
+  * Block of the old set. */
+
+ void set_excluded_blocks( const std::unordered_set< Block * > * ignored
+                                                     = nullptr ) override {
+  if( ignored ? ( *ignored != get_excluded_blocks() )
+              : ( ! get_excluded_blocks().empty() ) )
+   changes = Modification::eModAll;
+  Solver::set_excluded_blocks( ignored );
+  for( auto slvr : v_created )
+   slvr->set_excluded_blocks( ignored );
+  }
+
+/*--------------------------------------------------------------------------*/
+ /// the Block whose Objective to ignore, also for the inner Solver
+ /** As set_excluded_blocks(), for Solver::set_excluded_objectives(). */
+
+ void set_excluded_objectives( const std::unordered_set< Block * > * ignored
+                                                     = nullptr ) override {
+  if( ignored ? ( *ignored != get_excluded_objectives() )
+              : ( ! get_excluded_objectives().empty() ) )
+   changes = Modification::eModAll;
+  Solver::set_excluded_objectives( ignored );
+  for( auto slvr : v_created )
+   slvr->set_excluded_objectives( ignored );
+  }
+
+/*--------------------------------------------------------------------------*/
 
  using Solver::set_par;  // restore the hidden overloaded methods
  using Solver::get_int_par;
@@ -623,7 +677,9 @@ class BranchAndXSolver : public Solver {
   *   reduced in the order of the serial path, which gives its outcome but
   *   for a node found empty by one relaxation, fenced without using the
   *   true solutions of the others. Active in all the (serial-tree)
-  *   explorations but for an eager root, which is evaluated serially.
+  *   explorations but for an eager root, which is evaluated serially, and
+  *   but for inner Solver with an identity lent [see set_id()], which are
+  *   computed one at a time.
   *
   * - intMaxNodes [no limit]: the budget of tree nodes a solve may explore;
   *   <= 0 means no limit. It is the enumerative counterpart of the inherited
@@ -1092,13 +1148,51 @@ class BranchAndXSolver : public Solver {
  /// receive a Modification and forward it to the (private) inner Solver
  /** The Modification is passed to each of the inner Solver that reads its
   * kind [see Modification::is_of_concern_to()], as the Block would do if they
-  * were registered to it. */
+  * were registered to it, unless the Modification of this Solver are
+  * inhibited [see Solver::inhibit_Modification()], in which case neither
+  * this Solver nor its inner ones see it. */
 
  void add_Modification( sp_Mod & mod ) override {
+  if( f_no_Mod )
+   return;
   Solver::add_Modification( mod );
   for( auto slvr : v_created )
    if( mod->is_of_concern_to( slvr->concerned_by() ) )
     slvr->add_Modification( mod );
+  }
+
+/*--------------------------------------------------------------------------*/
+ /// inhibit the Modification, or stop inhibiting them
+ /** As Solver::inhibit_Modification(); when the inhibition ends, the
+  * relevant Variable [see compute()] are read again out of the Block at
+  * the next compute() [see outside_changed()], as a Modification lost in
+  * the meantime may have given a Constraint or the Objective others. */
+
+ void inhibit_Modification( bool do_it = true ) override {
+  if( f_no_Mod && ( ! do_it ) )
+   f_outRead = false;
+  Solver::inhibit_Modification( do_it );
+  }
+
+/*--------------------------------------------------------------------------*/
+ /// set the "identity" of the BranchAndXSolver and of its inner Solver
+ /** Sets the identity of the BranchAndXSolver [see Solver::set_id()] and
+  * lends it to the relaxation and heuristic Solver that it drives on its
+  * Block [see Solver::lend_id()], which with \p id == nullptr take their
+  * own back: a Block owned by the entity whose identity is lent to the
+  * BranchAndXSolver is then found owned by them as well, rather than
+  * locked by someone else. The inner Solver created afterwards get the
+  * identity at their creation, and give it back when they are detached
+  * from the Block; those of the workers of the parallel exploration work
+  * on copies of the Block, which nobody else owns, and keep their own.
+  * With an identity lent, the relaxation and heuristic Solver of a node
+  * are computed one at a time [see intThreadForDifferentSolvers], since
+  * their lock() of the Block, owned by the lender, changes nothing, and
+  * concurrently they would write it at once. */
+
+ void set_id( void * id = nullptr ) override {
+  Solver::set_id( id );
+  Solver::lend_id( v_created , id );
   }
 
 /** @} ---------------------------------------------------------------------*/
@@ -1108,7 +1202,28 @@ class BranchAndXSolver : public Solver {
  /// solve the problem encoded in the Block with Branch-and-Bound
  /** A solve stopped by a budget, with nothing changed since, is resumed
   * from its frontier rather than started anew (see "Stopping and resuming"
-  * in the class description). */
+  * in the class description).
+  *
+  * The relevant Variable [see ThinComputeInterface::compute()] are the
+  * ColVariable that the Constraint and the Objective of the Block (and of
+  * its sub-Block that are not excluded [see set_excluded_blocks()]) have
+  * but that are not of the Block, nor of a sub-Block of it that is not
+  * excluded: the relaxations take each of them as a constant at its value.
+  * The BranchAndXSolver finds them by a pass over the Constraint and the
+  * Objective of the Block, keeps the list up to date by the Modification
+  * that may add some, read in a time linear in what they add, and with
+  * changedvars == true compares their values with those of the last
+  * compute() [see outside_changed()]: if one of them differs the
+  * BranchAndXSolver solves from scratch, as after a change of everything:
+  * the answer of the last solve, the frontier of a solve stopped by a
+  * budget and the tree kept for reoptimization [see intReoptimize and
+  * intBnXIncremental] are dropped, as their bounds hold for the old values.
+  * With no such ColVariable, the common case, changedvars changes nothing,
+  * and so it does with changedvars == false, which guarantees that their
+  * values have not changed. The inner Solver are always given
+  * changedvars == true, since the BranchAndXSolver writes in the Block the
+  * solutions of the nodes [see RelaxationSolver::get_true_solution()]
+  * between their compute(), which a heuristic reads. */
 
  int compute( bool changedvars = true ) override;
 
@@ -1255,15 +1370,52 @@ class BranchAndXSolver : public Solver {
 
 /*--------------------------------------------------------------------------*/
  /// what the last compute() did of the tree kept by the scheme explorer
- /// [see SchemeSolve()]
+ /** The counters from events to restarted are those of the repair of the
+  * incremental branch-and-bound of the scheme explorer: the
+  * leaves are either seeds or closed, and the bounds lost are at most the
+  * leaves. The events by class are those that the Modification received
+  * since the last compute() have told the tree [see SchemeSolve()]: a
+  * restriction of the feasible region, an enlargement, a change of the
+  * objective, or a change that may do both, which makes the bounds and the
+  * incumbent unknown; an event is unlocalized when it is a restriction
+  * with no test of the leaves it concerns (one not on the bounds of a
+  * ColVariable) or a change of the objective with no correction of the
+  * bounds, and a Modification is unclassified when it has told some event
+  * but none of the rules on the bounds of a ColVariable, on the shift of a
+  * Function or on the coefficients of a LinearFunction has refined it.
+  * reevaluated counts the evaluations of the nodes evaluated in an earlier
+  * compute(), i.e., of the seeds, apart from those of the nodes new to the
+  * tree; root is the number of the nodes evaluated by the last search from
+  * the root before this compute(), with which the restart compares the
+  * seeds; time is that of the repair alone: the events told, the incumbent
+  * checked and the repair itself, i.e., the time of compute() spent on
+  * the tree out of its search. */
 
  struct KeptTreeRepair {
+  std::size_t events = 0;       ///< the events told
+  std::size_t merged = 0;       ///< ... dropped or merged by coalescing
   std::size_t leaves = 0;       ///< the leaves of the tree kept
   std::size_t seeds = 0;        ///< ... searched again
+  std::size_t closed = 0;       ///< ... kept closed
+  std::size_t corrected = 0;    ///< the bounds moved by a correction
+  std::size_t lost = 0;         ///< the bounds made unknown
+  std::size_t reopened = 0;     ///< the infeasible leaves reopened
+  std::size_t dropped = 0;      ///< the feasible values dropped
+  bool kept = false;            ///< the incumbent survived the changes
+  bool from_leaf = false;       ///< the first incumbent is a leaf's value
+  bool restarted = false;       ///< the search was from the root
   /// the times the test of an event on the bounds of a ColVariable found
   /// that a leaf is not concerned
   std::size_t excluded = 0;
-  bool restarted = false;       ///< the search was from the root
+  std::size_t restricted = 0;   ///< the restrictions told
+  std::size_t enlarged = 0;     ///< the enlargements told
+  std::size_t objective = 0;    ///< the changes of the objective told
+  std::size_t invalidated = 0;  ///< the changes making bounds unknown
+  std::size_t unlocalized = 0;  ///< the events with no test or correction
+  std::size_t unclassified = 0; ///< the Modification no rule refined
+  std::size_t reevaluated = 0;  ///< the evaluations of the seeds
+  std::size_t root = 0;         ///< the nodes of the last root search
+  double time = 0;              ///< the time of the repair alone
   };
 
  /// what the last compute() did of the tree kept by the scheme explorer,
@@ -1740,6 +1892,7 @@ class BranchAndXSolver : public Solver {
   bestSolution = nullptr;
   bestBound = 0;
   for( auto slvr : v_created ) {
+   slvr->set_id();  // the identity lent [see set_id()] is taken back
    slvr->set_Block( nullptr );
    delete slvr;
    }
@@ -1808,6 +1961,7 @@ class BranchAndXSolver : public Solver {
     std::unique_ptr< Solver > s( Solver::new_Solver( name ) );
     if( auto cfg = rs->get_SolverConfig( i ) )
      s->set_ComputeConfig( cfg );
+    pass_exclusions( s.get() , ws.block );
     auto slvr = s.release();
     ws.block->register_Solver( slvr );
     // the traits are discovered on the Solver by cross-cast [see
@@ -1827,6 +1981,70 @@ class BranchAndXSolver : public Solver {
     ws.stats.setup = std::chrono::duration< double >(
                     std::chrono::steady_clock::now() - born ).count();
    }
+  }
+
+/*--------------------------------------------------------------------------*/
+ /// give an inner Solver of \p block the sets of excluded Block
+ /** Gives \p slvr, before it is attached to \p block (f_Block or a copy of
+  * it), the sets of set_excluded_blocks() and set_excluded_objectives(),
+  * each Block of them being, in a copy, the one in the same position of the
+  * tree (the same index among the sub-Block of the same father, at every
+  * level) [see excluded_in()]. */
+
+ void pass_exclusions( Solver * slvr , Block * block ) const {
+  if( ! get_excluded_blocks().empty() ) {
+   const auto m = excluded_in( get_excluded_blocks() , block );
+   slvr->set_excluded_blocks( & m );
+   }
+  if( ! get_excluded_objectives().empty() ) {
+   const auto m = excluded_in( get_excluded_objectives() , block );
+   slvr->set_excluded_objectives( & m );
+   }
+  }
+
+/*--------------------------------------------------------------------------*/
+ /// the Block of \p block in the positions of those of \p s in f_Block
+ /** Returns \p s itself if \p block is f_Block; otherwise, for \p block a
+  * copy of f_Block, the Block of \p block in the same position of the tree
+  * as each Block of \p s in f_Block (the same index among the sub-Block of
+  * the same father, at every level). The positions are found by descending
+  * the sub-Block of f_Block [see Block::get_nested_Blocks()], not by
+  * climbing the fathers of the Block of \p s, since a sub-Block that a
+  * Solver holds for a time under a Block of its own (as LagrangianDualSolver
+  * does with its components) has that Block as father while it is still a
+  * sub-Block of its own father. A Block out of the tree of f_Block is left
+  * out, and a copy that has no Block in that position throws
+  * std::invalid_argument. */
+
+ std::unordered_set< Block * > excluded_in(
+                                     const std::unordered_set< Block * > & s ,
+                                     Block * block ) const {
+  if( ( block == f_Block ) || s.empty() )
+   return( s );
+  std::unordered_set< Block * > m;
+  std::vector< Index > path;
+  std::function< void( Block * ) > descend = [ & ]( Block * b ) {
+   if( s.count( b ) ) {
+    auto t = block;
+    for( auto i : path ) {
+     if( i >= t->get_number_nested_Blocks() )
+      throw( std::invalid_argument( "BranchAndXSolver::excluded_in: the "
+             "copy of the Block has no sub-Block where an excluded one is"
+             ) );
+     t = t->get_nested_Block( i );
+     }
+    m.insert( t );
+    return;              // its sub-Block are excluded with it
+    }
+   for( Index i = 0 ; i < b->get_number_nested_Blocks() ; ++i )
+    if( auto n = b->get_nested_Block( i ) ) {
+     path.push_back( i );
+     descend( n );
+     path.pop_back();
+     }
+   };
+  descend( f_Block );
+  return( m );
   }
 
 /*--------------------------------------------------------------------------*/
@@ -2002,9 +2220,12 @@ class BranchAndXSolver : public Solver {
    auto slvr = Solver::new_Solver( configurationRS->get_SolverName( i ) );
    if( auto cfg = configurationRS->get_SolverConfig( i ) )
     slvr->set_ComputeConfig( cfg );
+   pass_exclusions( slvr , f_Block );
    slvr->set_Block( f_Block );
    if( f_log )
     slvr->set_log( f_log );
+   if( f_id != this )  // the identity lent to the BranchAndXSolver
+    slvr->set_id( f_id );
    v_created.push_back( slvr );
    // the traits are discovered on the Solver by cross-cast [see
    // ChangeSolver.h] and kept alongside the Solver personality
@@ -2134,6 +2355,41 @@ class BranchAndXSolver : public Solver {
  /// SchemeSolve()]
 
  void discardRetainedTree( bool keepScheme = false );
+
+/*--------------------------------------------------------------------------*/
+ /// whether a relevant Variable has changed since the last compute()
+ /** Reads the values of the relevant Variable [see compute()] kept in
+  * v_outVars, and returns true if \p changedvars and one of them has
+  * another value than at the last compute(). The list is kept up to date
+  * by the Modification noted by note_outside(): those that add Variable to
+  * a Constraint or to the Objective, an FRowConstraint added, or a new
+  * Function of an FRowConstraint or of an FRealObjective (whose
+  * Modification says only eModCnsCoef or eModObj), each read in a time
+  * linear in what it adds. The Block is read again, by a pass over the
+  * Constraint and the Objective of the Block and of its sub-Block that are
+  * not excluded, linear in their nonzeros, only at the first compute()
+  * after set_Block(), after a change of everything (a physical change,
+  * another set of excluded Block), after a Variable or a Constraint is
+  * removed or a kind of Constraint other than FRowConstraint is added, and
+  * after the Modification have been inhibited, which may have lost some
+  * [see inhibit_Modification()]; the Block of the problem is found by
+  * descending the sub-Block [see excluded_in()]. A Variable removed from a
+  * Constraint may stay in the list until then, which costs only a
+  * comparison. All this is done in compute(), under the lock of the
+  * Solver and a read lock of the Block (unless the identity of the
+  * BranchAndXSolver owns it), never in add_Modification(), which runs in
+  * the thread of who changes the Block. */
+
+ bool outside_changed( bool changedvars );
+
+/*--------------------------------------------------------------------------*/
+ /// note an outstanding Modification for v_outVars [see outside_changed()]
+ /** Called by process_outstanding_Modification() on each Modification,
+  * once the GroupModification have been unpacked: it keeps those that may
+  * add relevant Variable, in O( 1 ), and marks the Block to be read again
+  * on a removal, as it may leave dangling a pointer of a kept one. */
+
+ void note_outside( const sp_Mod & mod );
 
 /*--------------------------------------------------------------------------*/
  /// forget the frontier of a solve stopped by a budget, which a change has
@@ -2512,6 +2768,23 @@ class BranchAndXSolver : public Solver {
  /// 0 if there are none
  Modification::ModConcern changes;
 
+ /// the relevant Variable [see compute()], each with its value at the last
+ /// compute(), once per term [see outside_changed()]
+ std::vector< std::pair< const ColVariable * , double > > v_outVars;
+
+ /// whether v_outVars has been read since the last change of the Block
+ /// that may change it [see outside_changed()]
+ bool f_outRead = false;
+
+ /// the Block of the problem at the last reading of v_outVars: f_Block and
+ /// its sub-Block that are not excluded [see outside_changed()]
+ std::unordered_set< const Block * > f_outTree;
+
+ /// the Modification, noted by note_outside(), that may give the
+ /// Constraint or the Objective new relevant Variable, read at the next
+ /// compute() [see outside_changed()]
+ std::vector< sp_Mod > v_outMods;
+
  /// nodes pruned as sub-optimal, to be revisited on an objective change
  std::list< ExploringNode * > subOptimalNodes;
 
@@ -2864,7 +3137,8 @@ class ExploringNode : public Node {
   * the RelaxationSolver have given of the bound of the node, in their
   * order, nullptr for those that have given none; empty if none has been
   * asked. They are owned by the node, and only kept for the nodes of the
-  * frontier of a retained tree [see BranchAndXSolver::intReoptimize]. */
+  * frontier of a retained tree [see BranchAndXSolver::intReoptimize],
+  * each one for as long as it refers to the data of the last solve. */
  std::vector< BoundCertificate * > & get_certificates( void ) {
   return( f_certs );
   }
