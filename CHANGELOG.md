@@ -244,6 +244,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- the branch-and-bound of the schemes with `intBnXIncremental` reads the
+  bounds of the nodes of the kept tree out of the `OneVarConstraint` of the
+  `Block` and of its sub-`Block` that are not excluded
+  (`set_excluded_blocks()`): those of an excluded sub-`Block`, which the
+  relaxations ignore, made the box of a node narrower than the region its
+  bound is of, so that a restriction of the bounds of a `ColVariable` could
+  leave the incumbent of a node whose solution it cuts off, and a change of
+  the coefficients of a `LinearFunction` of the `Objective` could move the
+  bound of a node beyond its optimal value. The unit test checks it with
+  `InnerBSCfg-ignoring.txt` (`test_excluded_bounds`)
+
+- a set given to `set_excluded_blocks()` or `set_excluded_objectives()`
+  other than the one `BranchAndXSolver` has counts as a change of
+  everything: the next `compute()` solves from scratch, dropping the tree
+  kept, the certificates of its nodes and the frontier of a solve stopped
+  by a budget, while with no `Modification` since the last solve it gave
+  the answer of the problem with the old set (`test_exclusions_after_solve`)
+
+- `compute( changedvars )` reads the `ColVariable` that the `Constraint`
+  and the `Objective` of the `Block` have but that are not of the `Block`,
+  which the relaxations take as constants, and with `changedvars == true`
+  solves from scratch if the value of one of them has changed since the
+  last `compute()` (`outside_changed()`): `changedvars` was ignored, and
+  with no `Modification` since the last solve the old answer was given, or
+  the frontier of a solve stopped by a budget resumed, or the tree kept
+  re-solved with the old bounds. With no such `ColVariable`, the common
+  case, nothing changes, the reoptimization included
+  (`test_changed_vars`)
+
+- the excluded `Block` given to the inner Solver of a copy of the `Block`
+  of a parallel exploration are found by descending the sub-`Block` of the
+  `Block` (`excluded_in()`), and so are the `Block` of the problem whose
+  `ColVariable` are not relevant `Variable` of `compute()`: climbing the
+  fathers, a sub-`Block` that a `Solver` holds for a time under a `Block`
+  of its own, as `LagrangianDualSolver` does with its components, was taken
+  as out of the tree, its exclusion lost in the copies
+  (`test_lent_sub_Block`)
+
 - `BranchAndXSolver` passes the sets of `set_excluded_blocks()` and
   `set_excluded_objectives()` on to its inner Solver, those created later
   and those of the copies of the `Block` of a parallel exploration

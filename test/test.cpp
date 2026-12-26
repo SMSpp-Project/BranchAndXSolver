@@ -45,7 +45,10 @@
  *
  * - BoxExclusions, the BoxRelaxation that records the sets of excluded
  *   Block it is given [see Solver::set_excluded_blocks()], and whether it
- *   has them when it is attached to its Block.
+ *   has them when it is attached to its Block;
+ *
+ * - BoxIgnoring, the BoxRelaxation that ignores the OneVarConstraint of the
+ *   excluded sub-Block, as a relaxation that excludes them does.
  *
  * The inner Solver are given to BranchAndXSolver by the BlockSolverConfig
  * in InnerBSCfg.txt (the relaxation alone), InnerBSCfg-rounding.txt (the
@@ -54,7 +57,8 @@
  * InnerBSCfg-unresolved.txt (the inconclusive relaxation),
  * InnerBSCfg-throw.txt (the relaxation that throws),
  * InnerBSCfg-rounding-locked.txt (the heuristic whose Block is locked),
- * InnerBSCfg-exclusions.txt (the relaxation that records its exclusions) and
+ * InnerBSCfg-exclusions.txt (the relaxation that records its exclusions),
+ * InnerBSCfg-ignoring.txt (the relaxation that ignores the excluded Block) and
  * InnerBSCfg-columns.txt and InnerBSCfg-columns-mixed.txt (the relaxations
  * that read only some kinds), read from the working
  * directory, as are the ComputeConfig of the BranchAndXSolver whose re-solves
@@ -105,6 +109,7 @@
 #include "DQuadFunction.h"
 #include "FRealObjective.h"
 #include "FRowConstraint.h"
+#include "LinearFunction.h"
 #include "OneVarConstraint.h"
 #include "PolyhedralFunction.h"
 
@@ -471,6 +476,45 @@ class BoxExclusions : public BoxRelaxation
  };
 
 SMSpp_insert_in_factory_cpp_0( BoxExclusions );
+
+/// the BoxRelaxation that ignores the OneVarConstraint of the excluded
+/// sub-Block [see Solver::set_excluded_blocks()], relaxing them for the
+/// time of its compute(), as a relaxation that excludes them does
+class BoxIgnoring : public BoxRelaxation
+{
+ public:
+ int compute( bool changedvars = true ) override {
+  std::vector< OneVarConstraint * > off;
+  for( auto b : get_excluded_blocks() )
+   b->for_each_constraint_group( [ & ]( const BaseGroup & g ) {
+    g.for_each_as< OneVarConstraint >( [ & ]( OneVarConstraint & c ) {
+     if( ! c.is_relaxed() ) {
+      c.relax( true , eNoMod );
+      off.push_back( & c );
+      }
+     } );
+    } );
+  const auto back = [ & ]( void ) {
+   for( auto c : off )
+    c->relax( false , eNoMod );
+   };
+  int status;
+  try {
+   status = BoxRelaxation::compute( changedvars );
+   }
+  catch( ... ) {
+   back();
+   throw;
+   }
+  back();
+  return( status );
+  }
+
+ private:
+ SMSpp_insert_in_factory_h;
+ };
+
+SMSpp_insert_in_factory_cpp_0( BoxIgnoring );
 
 /// the BoxRelaxation whose compute() takes 2 milliseconds, or its own time
 /// limit if smaller, in which case it stops with its (valid) bound and no
@@ -4339,6 +4383,315 @@ void test_exclusions( void )
  }
 
 /*--------------------------------------------------------------------------*/
+/// an instance of 2 ColVariable, the first one with optimum 3 in its box
+/// [ -4.5 , 4.5 ] and the second one with a fractional one, so that the
+/// tree has a root and two children, with a sub-Block that bounds the
+/// first ColVariable to [ -4 , 0 ] by the OneVarConstraint lim
+
+Instance make_bounded( BoxConstraint & lim )
+{
+ Instance inst;
+ inst.data = { { -4.5 , 4.5 , 1 , -6 } , { -3.5 , 3.5 , 1 , -1 } };
+ build( inst );
+ auto sub = new AbstractBlock( inst.block );
+ lim.set_variable( & ( *inst.x )[ 0 ] );
+ lim.set_lhs( -4 );
+ lim.set_rhs( 0 );
+ sub->add_static_constraint( lim , "lim" );
+ inst.block->add_nested_Block( sub );
+ return( inst );
+ }
+
+/// the optimum of the instance of make_bounded() with lim or without it
+double bounded_optimum( const Instance & inst , bool lim )
+{
+ auto data = inst.data;
+ if( lim ) {
+  data[ 0 ].l = std::max( data[ 0 ].l , -4.0 );
+  data[ 0 ].u = std::min( data[ 0 ].u , 0.0 );
+  }
+ return( closed_form( data , inst.max ) );
+ }
+
+/// delete the instance of make_bounded() or of make() with a Constraint c
+/// out of its groups, which goes after the Block and before its Variable
+void destroy_with( Instance & inst , std::unique_ptr< Constraint > c )
+{
+ inst.block->unregister_Solvers( true );
+ auto obj = inst.block->get_objective();
+ delete inst.block;
+ delete obj;
+ inst.block = nullptr;
+ c.reset();
+ inst.box.reset();
+ inst.x.reset();
+ }
+
+/// a compute() of bnx whose value is checked against opt, with the
+/// compute() of the inner Solver it has run
+void compute_and_check( Solver * bnx , double opt , const std::string & name ,
+                        bool changedvars = true , int * runs = nullptr )
+{
+ const int n0 = BoxBase::n_compute;
+ int status = Solver::kError;
+ try {
+  status = bnx->compute( changedvars );
+  }
+ catch( std::exception & e ) {
+  check( false , name + ": compute() threw " + e.what() );
+  return;
+  }
+ const int n = BoxBase::n_compute - n0;
+ if( runs )
+  *runs = n;
+ const double v = bnx->get_var_value();
+ const bool ok = ( status == Solver::kOK ) && ( std::abs( v - opt ) <= tol );
+ std::cout << std::left << std::setw( 58 ) << name << std::right
+           << std::scientific << std::setprecision( 9 ) << " value " << v
+           << " optimum " << opt << " nodes " << std::setw( 3 ) << n
+           << ( ok ? "  OK" : "  KO" ) << std::endl;
+ check( ok , name + ": status " + std::to_string( status ) + " value " +
+        std::to_string( v ) + ", optimum " + std::to_string( opt ) );
+ }
+
+/*--------------------------------------------------------------------------*/
+/// re-solves of a kept tree of a Block whose excluded sub-Block bounds a
+/// ColVariable more tightly than the Block, the bounds of the nodes being
+/// those of the region of the relaxations, i.e., without that bound [see
+/// intBnXIncremental]: after a restriction of the box of the Block that
+/// cuts off the solution of the incumbent, but not the box of the
+/// excluded sub-Block, the value is the optimum of the new problem, and so
+/// it is after a change of the Objective, also with the own exploration
+/// [see intReoptimize]
+
+void test_excluded_bounds( void )
+{
+ std::cout << "re-solves of a kept tree with an excluded sub-Block that "
+           << "bounds a ColVariable" << std::endl;
+ const auto shrink = Modification::eModCnsSide | Modification::eRegnShrink;
+ for( const std::string cfg : { "BXCfg-reopt-scheme.txt" ,
+                                "BXCfg-reopt.txt" , "BXCfg-reopt2.txt" } ) {
+  auto lim = std::make_unique< BoxConstraint >();
+  auto inst = make_bounded( *lim );
+  const std::unordered_set< Block * > set = {
+   inst.block->get_nested_Block( 0 ) };
+  Solver * bnx = nullptr;
+  try {
+   bnx = bnx_of( cfg );
+   }
+  catch( std::exception & e ) {
+   check( false , cfg + ": " + e.what() );
+   destroy_with( inst , std::move( lim ) );
+   continue;
+   }
+  set_str( bnx , "strNameOfBlockSolverConfigurationFile" ,
+           "InnerBSCfg-ignoring.txt" );
+  bnx->set_excluded_blocks( & set );
+  inst.block->register_Solver( bnx );
+  compute_and_check( bnx , bounded_optimum( inst , false ) ,
+                     cfg + ", first solve" );
+  move_bound( inst , 0 , true , 1.5 , shrink );
+  compute_and_check( bnx , bounded_optimum( inst , false ) ,
+                     cfg + ", box of the Block below the incumbent" );
+  reweigh( inst , 0 , 4 , 1 );
+  compute_and_check( bnx , bounded_optimum( inst , false ) ,
+                     cfg + ", objective either way" );
+  destroy_with( inst , std::move( lim ) );
+  }
+ }
+
+/*--------------------------------------------------------------------------*/
+/// the excluded Block given after a solve, with no Modification since,
+/// change the problem: the next compute() solves it from scratch, the tree
+/// kept for reoptimization dropped [see intReoptimize and
+/// intBnXIncremental], and so it does when they are cleared
+
+void test_exclusions_after_solve( void )
+{
+ std::cout << "excluded Block given after a solve" << std::endl;
+ for( const std::string cfg : { "BXCfg.txt" , "BXCfg-reopt.txt" ,
+                                "BXCfg-reopt2.txt" ,
+                                "BXCfg-reopt-scheme.txt" } ) {
+  auto lim = std::make_unique< BoxConstraint >();
+  auto inst = make_bounded( *lim );
+  const std::unordered_set< Block * > set = {
+   inst.block->get_nested_Block( 0 ) };
+  Solver * bnx = nullptr;
+  try {
+   bnx = bnx_of( cfg );
+   }
+  catch( std::exception & e ) {
+   check( false , cfg + ": " + e.what() );
+   destroy_with( inst , std::move( lim ) );
+   continue;
+   }
+  set_str( bnx , "strNameOfBlockSolverConfigurationFile" ,
+           "InnerBSCfg-ignoring.txt" );
+  inst.block->register_Solver( bnx );
+  compute_and_check( bnx , bounded_optimum( inst , true ) ,
+                     cfg + ", no excluded Block" );
+  bnx->set_excluded_blocks( & set );
+  compute_and_check( bnx , bounded_optimum( inst , false ) ,
+                     cfg + ", excluded Block given after" );
+  int runs = -1;
+  compute_and_check( bnx , bounded_optimum( inst , false ) ,
+                     cfg + ", the same excluded Block again" , true ,
+                     & runs );
+  check( runs == 0 , cfg + ": nothing changed, and the relaxations have "
+         "been run " + std::to_string( runs ) + " times" );
+  bnx->set_excluded_blocks( & set );
+  compute_and_check( bnx , bounded_optimum( inst , false ) ,
+                     cfg + ", the same set given again" , true , & runs );
+  check( runs == 0 , cfg + ": the same set given again, and the "
+         "relaxations have been run " + std::to_string( runs ) + " times" );
+  bnx->set_excluded_blocks( nullptr );
+  compute_and_check( bnx , bounded_optimum( inst , true ) ,
+                     cfg + ", excluded Block cleared" );
+  destroy_with( inst , std::move( lim ) );
+  }
+ }
+
+/*--------------------------------------------------------------------------*/
+/// a Constraint of the Block with a ColVariable y that is not of the Block
+/// [see BranchAndXSolver::compute()]: a compute() with changedvars true
+/// after a change of the value of y solves from scratch, while one with
+/// nothing changed, or with changedvars false, gives the last answer (or
+/// re-solves what the Modification say) without running the relaxations,
+/// also with the tree kept [see intReoptimize and intBnXIncremental]
+
+void test_changed_vars( void )
+{
+ std::cout << "changedvars with a ColVariable out of the Block" << std::endl;
+ for( const std::string cfg : { "BXCfg.txt" , "BXCfg-reopt.txt" ,
+                                "BXCfg-reopt2.txt" ,
+                                "BXCfg-reopt-scheme.txt" } ) {
+  ColVariable y;
+  y.set_value( 1 );
+  auto inst = make( 7 , false );
+  auto row = std::make_unique< FRowConstraint >();
+  row->set_function( new LinearFunction( LinearFunction::v_coeff_pair{
+                      { & ( *inst.x )[ 0 ] , 1.0 } , { & y , 1.0 } } ) );
+  row->set_lhs( - INF );
+  row->set_rhs( 100 );
+  inst.block->add_static_constraint( *row , "row" );
+  Solver * bnx = nullptr;
+  try {
+   bnx = bnx_of( cfg );
+   }
+  catch( std::exception & e ) {
+   check( false , cfg + ": " + e.what() );
+   destroy_with( inst , std::move( row ) );
+   continue;
+   }
+  inst.block->register_Solver( bnx );
+  const double opt = closed_form( inst.data , inst.max );
+  int runs = -1;
+  compute_and_check( bnx , opt , cfg + ", first solve" );
+  compute_and_check( bnx , opt , cfg + ", nothing changed" , true , & runs );
+  check( runs == 0 , cfg + ": nothing changed, and the relaxations have "
+         "been run " + std::to_string( runs ) + " times" );
+  y.set_value( 2 );
+  compute_and_check( bnx , opt , cfg + ", y changed, changedvars false" ,
+                     false , & runs );
+  check( runs == 0 , cfg + ": changedvars false, and the relaxations "
+         "have been run " + std::to_string( runs ) + " times" );
+  y.set_value( 3 );
+  compute_and_check( bnx , opt , cfg + ", y changed, changedvars true" ,
+                     true , & runs );
+  check( runs > 0 , cfg + ": y changed with changedvars true, and the "
+         "last answer has been given" );
+  compute_and_check( bnx , opt , cfg + ", nothing changed after" , true ,
+                     & runs );
+  check( runs == 0 , cfg + ": nothing changed after, and the relaxations "
+         "have been run " + std::to_string( runs ) + " times" );
+  worsen( inst );
+  y.set_value( 4 );
+  compute_and_check( bnx , closed_form( inst.data , inst.max ) + 3 ,
+                     cfg + ", objective no better and y changed" , true ,
+                     & runs );
+  destroy_with( inst , std::move( row ) );
+  }
+ }
+
+/*--------------------------------------------------------------------------*/
+namespace {
+
+/// a sub-Block that a Solver holds for a time under a Block of its own, as
+/// LagrangianDualSolver does with its components, has that Block as father
+/// while it is still a sub-Block of its own father: its ColVariable are of
+/// the problem, so that a change of their value, which the solve itself
+/// makes, does not make the next compute() solve from scratch, and the
+/// excluded Block given to the BranchAndXSolver reach the inner Solver of
+/// the copies of a parallel exploration also when that sub-Block is one
+
+void test_lent_sub_Block( void )
+{
+ std::cout << "sub-Block held under another father" << std::endl;
+ {
+  std::vector< ColVariable > z( 1 );
+  AbstractBlock holder;
+  auto inst = make( 7 , false );
+  auto sub = new AbstractBlock( inst.block );
+  sub->add_static_variable( z , "z" );
+  inst.block->add_nested_Block( sub );
+  auto row = std::make_unique< FRowConstraint >();
+  row->set_function( new LinearFunction( LinearFunction::v_coeff_pair{
+                      { & ( *inst.x )[ 0 ] , 1.0 } , { & z[ 0 ] , 1.0 } } ) );
+  row->set_lhs( - INF );
+  row->set_rhs( 100 );
+  inst.block->add_static_constraint( *row , "row" );
+  sub->set_f_Block( & holder );
+  auto bnx = bnx_of( "BXCfg-reopt.txt" );
+  inst.block->register_Solver( bnx );
+  const double opt = closed_form( inst.data , inst.max );
+  int runs = -1;
+  compute_and_check( bnx , opt , "held sub-Block, first solve" );
+  z[ 0 ].set_value( z[ 0 ].get_value() + 5 );
+  compute_and_check( bnx , opt , "held sub-Block, its ColVariable changed" ,
+                     true , & runs );
+  check( runs == 0 , "a ColVariable of a held sub-Block taken as one out "
+         "of the Block: the relaxations have been run " +
+         std::to_string( runs ) + " times" );
+  sub->set_f_Block( inst.block );
+  destroy_with( inst , std::move( row ) );
+  }
+
+ const auto root = random_data( 7 , false , 10 );
+ std::vector< std::vector< Coord > > subs;
+ for( unsigned k = 0 ; k < 3 ; ++k )
+  subs.push_back( random_data( 11 + k , false , 4 ) );
+ AbstractBlock holder;
+ auto block = new WeightedBoxBlock( root , subs , false );
+ auto sub = block->get_nested_Block( 1 );
+ const std::unordered_set< Block * > set = { sub };
+ auto bnx = new_bnx( "InnerBSCfg-exclusions.txt" );
+ set_int( bnx , "intSolveMethod" , BranchAndXSolver::DFS );
+ set_int( bnx , "intMaxThread" , 4 );
+ bnx->set_excluded_blocks( & set );
+ sub->set_f_Block( & holder );
+ BoxExclusions::blocks.clear();
+ block->register_Solver( bnx );
+ try {
+  bnx->compute();
+  }
+ catch( const std::exception & e ) {
+  check( false , std::string( "held sub-Block, parallel: compute() threw " )
+         + e.what() );
+  }
+ // the last inner Solver given its set is one of a copy
+ check( ( BoxExclusions::blocks.size() == 1 ) &&
+        ( ! BoxExclusions::blocks.count( sub ) ) ,
+        "held excluded sub-Block not given to the inner Solver of a copy" );
+ std::cout << "held excluded sub-Block given to the copies: "
+           << BoxExclusions::blocks.size() << " Block" << std::endl;
+ sub->set_f_Block( block );
+ block->unregister_Solvers( true );
+ delete block;
+ }
+
+}  // namespace
+
+/*--------------------------------------------------------------------------*/
 
 int main( void )
 {
@@ -4388,6 +4741,10 @@ int main( void )
   test_infinite_bound ,
   test_no_proof ,
   test_exclusions ,
+  test_excluded_bounds ,
+  test_exclusions_after_solve ,
+  test_changed_vars ,
+  test_lent_sub_Block ,
   test_partial_results ,
   test_partial_status_range ,
   test_missing_partial_bound ,

@@ -42,6 +42,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <unordered_map>
+#include <unordered_set>
 #include <exception>
 #include <mutex>
 #include <optional>
@@ -273,9 +274,11 @@ using ExploreStats = BranchAndXSolver::ExploreStats;
 static thread_local bool t_timeStop = false;
 
 /// run the compute() of \p s within the time left before \p deadline
-/** The dblMaxTime of \p s is the smallest between its own and the time
- * left, and it gets its own back after; with no time left \p s is not run,
- * \p ran is set to false and the result is kStopTime. When the time left
+/** The compute() is given changedvars == true [see
+ * BranchAndXSolver::compute()]. The dblMaxTime of \p s is the smallest
+ * between its own and the time left, and it gets its own back after; with
+ * no time left \p s is not run, \p ran is set to false and the result is
+ * kStopTime. When the time left
  * is the smaller, a kLowPrecision returned after at least half of it sets
  * t_timeStop: \p s has been stopped short of its accuracy by the time
  * budget of the solve (also when it keeps up to half of its dblMaxTime for
@@ -1408,13 +1411,19 @@ struct BXNode {
 /*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -*/
 /// the OneVarConstraint of a Block and of the Blocks in it, which bound
 /// their ColVariable, numbered in the order in which they first come, the
-/// same in a copy of the Block
+/// same in a copy of the Block; those of the excluded sub-Block [see
+/// Solver::set_excluded_blocks()] are left out, as the RelaxationSolver
+/// ignore them: the bounds of a node are those of the region that its
+/// relaxations bound, and a correction of its bound over a narrower box
+/// [see tell()] would not be valid
 
 struct BXBoxes {
 
  using Box = std::vector< std::pair< double , double > >;
 
- explicit BXBoxes( Block * b ) { add( b ); }
+ /// those of b, the Block in excluded and the Blocks in them left out
+ BXBoxes( Block * b , const std::unordered_set< Block * > & excluded )
+  { add( b , excluded ); }
 
  /// the number of the ColVariable
  [[nodiscard]] std::uint32_t size( void ) const {
@@ -1439,7 +1448,9 @@ struct BXBoxes {
 
  private:
 
- void add( Block * b ) {
+ void add( Block * b , const std::unordered_set< Block * > & excluded ) {
+  if( excluded.count( b ) )
+   return;
   b->for_each_constraint_group( [ & ]( const BaseGroup & g ) {
    g.for_each_as< OneVarConstraint >( [ & ]( OneVarConstraint & c ) {
     if( auto v = c.get_active_var( 0 ) ) {
@@ -1449,7 +1460,7 @@ struct BXBoxes {
     } );
    } );
   for( auto n : b->get_nested_Blocks() )
-   add( n );
+   add( n , excluded );
   }
 
  };  // end( struct( BXBoxes ) )
@@ -2416,6 +2427,10 @@ int BranchAndXSolver::compute( bool changedvars )
  const double old_open_bound = f_open_bound;
  if( f_state == kStillRunning )
   return( kError );
+ // a relevant Variable whose value has changed changes everything [see
+ // outside_changed()]
+ if( outside_changed( changedvars ) )
+  changes = Modification::eModAll;
  // the frontier of a file [see strRestartFile], read once and before
  // anything else, so that a file that cannot be read leaves all as it was
  const bool restarted = f_restartPending && ( treeExplorer == OwnExplorer );
@@ -4442,8 +4457,9 @@ int BranchAndXSolver::SchemeSolve( std::mutex & globalMutex , int K )
  std::vector< std::unique_ptr< BXBoxes > > boxes;
  if( c.keep )
   for( Index w = 0 ; w < Index( K ) ; ++w ) {
+   const auto b = w ? v_workerSolvers[ w ].block : f_Block;
    boxes.push_back( std::make_unique< BXBoxes >(
-                     w ? v_workerSolvers[ w ].block : f_Block ) );
+                     b , excluded_in( get_excluded_blocks() , b ) ) );
    c.boxes.push_back( boxes.back().get() );
    }
  const auto search = [ & ]( void ) {
@@ -4894,6 +4910,82 @@ void BranchAndXSolver::process_outstanding_Modification( void )
   add( mod );
 
  }  // end( BranchAndXSolver::process_outstanding_Modification )
+
+/*--------------------------------------------------------------------------*/
+
+bool BranchAndXSolver::outside_changed( bool changedvars )
+{
+ // what may change the Variable that the Constraint and the Objective
+ // have: a Variable or a Constraint added or removed (a Function whose
+ // Variable change says eModVarSet [see FunctionModVars]), the Objective
+ // (say, a new Function of it), a physical change, or everything (a new
+ // Block, another set of excluded Block)
+ static constexpr auto reread = Modification::eModPhys |
+                                Modification::eModVarSet |
+                                Modification::eModCnsSet |
+                                Modification::eModObj;
+ bool changed = false;
+ if( f_outRead && ! ( changes & reread ) ) {
+  // the same Variable, maybe not the same values
+  for( auto & [ v , x ] : v_outVars )
+   if( const double y = v->get_value() ; y != x ) {
+    changed = true;
+    x = y;
+    }
+  return( changedvars && changed );
+  }
+
+ // the Variable may be others: they are read again, and those that were
+ // there at the last compute() are compared
+ std::unordered_map< const ColVariable * , double > old;
+ if( changedvars )
+  for( const auto & [ v , x ] : v_outVars )
+   old.emplace( v , x );
+ v_outVars.clear();
+
+ // the Block of the problem: f_Block and its sub-Block that are not
+ // excluded, found by descending the sub-Block rather than by climbing
+ // the fathers, as a sub-Block that a Solver holds for a time under a
+ // Block of its own (say, a component of LagrangianDualSolver) has that
+ // Block as father [see excluded_in()]
+ std::unordered_set< const Block * > tree;
+ std::vector< Block * > blocks;
+ std::function< void( Block * ) > descend = [ & ]( Block * b ) {
+  if( get_excluded_blocks().count( b ) )
+   return;
+  tree.insert( b );
+  blocks.push_back( b );
+  for( auto n : b->get_nested_Blocks() )
+   if( n )
+    descend( n );
+  };
+ descend( f_Block );
+ const auto inside = [ & ]( const Variable * v ) {
+  return( tree.count( v->get_Block() ) > 0 );
+  };
+ const auto take = [ & ]( const ThinVarDepInterface & t ) {
+  for( Index i = 0 ; i < t.get_num_active_var() ; ++i )
+   if( auto v = dynamic_cast< const ColVariable * >( t.get_active_var( i ) ) )
+    if( ! inside( v ) )
+     v_outVars.emplace_back( v , v->get_value() );
+  };
+ for( auto b : blocks ) {
+  b->for_each_constraint_group( [ & ]( const BaseGroup & g ) {
+   g.for_each( std::function< void( Constraint & ) >(
+                                  [ & ]( Constraint & c ) { take( c ); } ) );
+   } );
+  if( auto o = b->get_objective() ; o && ( ! is_objective_excluded( b ) ) )
+   take( *o );
+  }
+ f_outRead = true;
+
+ for( const auto & [ v , x ] : v_outVars )
+  if( const auto it = old.find( v ) ; ( it != old.end() ) &&
+                                      ( it->second != x ) )
+   changed = true;
+ return( changed );
+
+ }  // end( BranchAndXSolver::outside_changed )
 
 /*--------------------------------------------------------------------------*/
 

@@ -213,6 +213,7 @@ The additional configurations, read from this directory, are:
 | [InnerBSCfg-parallel-partial.txt](InnerBSCfg-parallel-partial.txt) | Bound-only results retain their bounds and the first unresolved status. |
 | [InnerBSCfg-partial.txt](InnerBSCfg-partial.txt) | Return-code boundaries, missing bounds or solutions, sufficiently advanced results, and resumption. |
 | [InnerBSCfg-exclusions.txt](InnerBSCfg-exclusions.txt) | The sets given to `set_excluded_blocks()` and `set_excluded_objectives()` of the `BranchAndXSolver`, before and after it is registered, reach its inner Solver. |
+| [InnerBSCfg-ignoring.txt](InnerBSCfg-ignoring.txt) | A relaxation that ignores the `OneVarConstraint` of the excluded sub-`Block`: the re-solves of a kept tree whose excluded sub-`Block` bounds a `ColVariable` more tightly than the `Block` give the optimum after a restriction of the box of the `Block`, and an excluded set given after a solve, or cleared, makes the next `compute()` solve the new problem. |
 | [InnerBSCfg-rounding-locked.txt](InnerBSCfg-rounding-locked.txt) | A heuristic whose `Block` another entity of the same thread has locked when its solution improves the incumbent: `compute()` throws `std::runtime_error`, the `Block` stays with its owner, and the next solve finds the optimum. |
 | [InnerBSCfg-throw.txt](InnerBSCfg-throw.txt) | An inner Solver that throws, at the root or deeper, serially, in the re-seeding of a retained tree and in the schemes, must leave none of the Changes of the nodes on the `Block`, and the next solve must find the optimum. |
 | [InnerBSCfg-slow.txt](InnerBSCfg-slow.txt) | A relaxation of 2 milliseconds a node, stopped by its own time limit, whose evaluation the time budget of a solve interrupts: the node stays in the frontier that the next solve resumes. |
@@ -228,6 +229,15 @@ methods are read-only, alongside a single solver that changes the `Block`.
 During serial result extraction, each provider writes its own feasible
 zero-cost integer solution before capturing it, so a fractional point left
 by another solver cannot be published as that incumbent.
+
+`test_changed_vars` gives the `Block` a `Constraint` with a `ColVariable`
+that is not of the `Block`: a `compute()` after a change of its value solves
+from scratch with `changedvars` true, and gives the last answer with
+`changedvars` false or with nothing changed, also with the tree kept.
+`test_lent_sub_Block` gives a sub-`Block` another father, as
+`LagrangianDualSolver` does with the components it holds: its `ColVariable`
+stay of the problem, and its exclusion reaches the inner Solver of the copies
+of a parallel exploration.
 
 The instances of `make()` have a plain `AbstractBlock`, which gives no copy of
 itself: `test_parallel_no_copy` checks that the parallel depth-first

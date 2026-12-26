@@ -58,12 +58,14 @@
 #include <chrono>
 #include <climits>
 #include <cmath>
+#include <functional>
 #include <limits>
 #include <list>
 #include <memory>
 #include <mutex>
 #include <queue>
 #include <typeinfo>
+#include <unordered_set>
 #include <vector>
 
 #include "AbstractBlock.h"
@@ -610,10 +612,18 @@ class BranchAndXSolver : public Solver {
   * before set_Block(): an inner Solver that has already loaded its problem
   * takes it as Solver::set_excluded_blocks() says. A Modification of an
   * excluded sub-Block still counts as a change of the data for the tree
-  * kept for reoptimization [see keeps_tree()]. */
+  * kept for reoptimization [see keeps_tree()]. A set other than the one
+  * the BranchAndXSolver has counts as a change of everything: the tree
+  * kept, the certificates of its nodes and the frontier of a solve stopped
+  * by a budget are dropped, and the next compute() solves from scratch,
+  * since the bounds of the nodes are those of the problem without the
+  * Block of the old set. */
 
  void set_excluded_blocks( const std::unordered_set< Block * > * ignored
                                                      = nullptr ) override {
+  if( ignored ? ( *ignored != get_excluded_blocks() )
+              : ( ! get_excluded_blocks().empty() ) )
+   changes = Modification::eModAll;
   Solver::set_excluded_blocks( ignored );
   for( auto slvr : v_created )
    slvr->set_excluded_blocks( ignored );
@@ -625,6 +635,9 @@ class BranchAndXSolver : public Solver {
 
  void set_excluded_objectives( const std::unordered_set< Block * > * ignored
                                                      = nullptr ) override {
+  if( ignored ? ( *ignored != get_excluded_objectives() )
+              : ( ! get_excluded_objectives().empty() ) )
+   changes = Modification::eModAll;
   Solver::set_excluded_objectives( ignored );
   for( auto slvr : v_created )
    slvr->set_excluded_objectives( ignored );
@@ -1169,7 +1182,28 @@ class BranchAndXSolver : public Solver {
  /// solve the problem encoded in the Block with Branch-and-Bound
  /** A solve stopped by a budget, with nothing changed since, is resumed
   * from its frontier rather than started anew (see "Stopping and resuming"
-  * in the class description). */
+  * in the class description).
+  *
+  * The relevant Variable [see ThinComputeInterface::compute()] are the
+  * ColVariable that the Constraint and the Objective of the Block (and of
+  * its sub-Block that are not excluded [see set_excluded_blocks()]) have
+  * but that are not of the Block, nor of a sub-Block of it that is not
+  * excluded: the relaxations take each of them as a constant at its value.
+  * The BranchAndXSolver finds them by a pass over the Constraint and the
+  * Objective of the Block, made again only when a change may have made
+  * them others, and with changedvars == true compares their values with
+  * those of the last compute() [see outside_changed()]: if one of them
+  * differs the
+  * BranchAndXSolver solves from scratch, as after a change of everything:
+  * the answer of the last solve, the frontier of a solve stopped by a
+  * budget and the tree kept for reoptimization [see intReoptimize and
+  * intBnXIncremental] are dropped, as their bounds hold for the old values.
+  * With no such ColVariable, the common case, changedvars changes nothing,
+  * and so it does with changedvars == false, which guarantees that their
+  * values have not changed. The inner Solver are always given
+  * changedvars == true, since the BranchAndXSolver writes in the Block the
+  * solutions of the nodes [see RelaxationSolver::get_true_solution()]
+  * between their compute(), which a heuristic reads. */
 
  int compute( bool changedvars = true ) override;
 
@@ -1935,43 +1969,62 @@ class BranchAndXSolver : public Solver {
   * it), the sets of set_excluded_blocks() and set_excluded_objectives(),
   * each Block of them being, in a copy, the one in the same position of the
   * tree (the same index among the sub-Block of the same father, at every
-  * level); a Block out of the tree of f_Block is left out, and a copy that
-  * has no Block in that position throws std::invalid_argument. */
+  * level) [see excluded_in()]. */
 
  void pass_exclusions( Solver * slvr , Block * block ) const {
-  const auto map = [ this , block ]( const std::unordered_set< Block * > & s )
-   {
-   if( block == f_Block )
-    return( s );
-   std::unordered_set< Block * > m;
-   for( auto b : s ) {
-    std::vector< Index > path;
-    auto c = b;
-    for( ; c && ( c != f_Block ) ; c = c->get_f_Block() )
-     if( auto f = c->get_f_Block() )
-      path.push_back( f->get_nested_Block_index( c ) );
-    if( ! c )  // not in the tree
-     continue;
-    auto t = block;
-    for( auto it = path.rbegin() ; it != path.rend() ; ++it ) {
-     if( *it >= t->get_number_nested_Blocks() )
-      throw( std::invalid_argument( "BranchAndXSolver::pass_exclusions: "
-             "the copy of the Block has no sub-Block where an excluded one "
-             "is" ) );
-     t = t->get_nested_Block( *it );
-     }
-    m.insert( t );
-    }
-   return( m );
-   };
   if( ! get_excluded_blocks().empty() ) {
-   const auto m = map( get_excluded_blocks() );
+   const auto m = excluded_in( get_excluded_blocks() , block );
    slvr->set_excluded_blocks( & m );
    }
   if( ! get_excluded_objectives().empty() ) {
-   const auto m = map( get_excluded_objectives() );
+   const auto m = excluded_in( get_excluded_objectives() , block );
    slvr->set_excluded_objectives( & m );
    }
+  }
+
+/*--------------------------------------------------------------------------*/
+ /// the Block of \p block in the positions of those of \p s in f_Block
+ /** Returns \p s itself if \p block is f_Block; otherwise, for \p block a
+  * copy of f_Block, the Block of \p block in the same position of the tree
+  * as each Block of \p s in f_Block (the same index among the sub-Block of
+  * the same father, at every level). The positions are found by descending
+  * the sub-Block of f_Block [see Block::get_nested_Blocks()], not by
+  * climbing the fathers of the Block of \p s, since a sub-Block that a
+  * Solver holds for a time under a Block of its own (as LagrangianDualSolver
+  * does with its components) has that Block as father while it is still a
+  * sub-Block of its own father. A Block out of the tree of f_Block is left
+  * out, and a copy that has no Block in that position throws
+  * std::invalid_argument. */
+
+ std::unordered_set< Block * > excluded_in(
+                                     const std::unordered_set< Block * > & s ,
+                                     Block * block ) const {
+  if( ( block == f_Block ) || s.empty() )
+   return( s );
+  std::unordered_set< Block * > m;
+  std::vector< Index > path;
+  std::function< void( Block * ) > descend = [ & ]( Block * b ) {
+   if( s.count( b ) ) {
+    auto t = block;
+    for( auto i : path ) {
+     if( i >= t->get_number_nested_Blocks() )
+      throw( std::invalid_argument( "BranchAndXSolver::excluded_in: the "
+             "copy of the Block has no sub-Block where an excluded one is"
+             ) );
+     t = t->get_nested_Block( i );
+     }
+    m.insert( t );
+    return;              // its sub-Block are excluded with it
+    }
+   for( Index i = 0 ; i < b->get_number_nested_Blocks() ; ++i )
+    if( auto n = b->get_nested_Block( i ) ) {
+     path.push_back( i );
+     descend( n );
+     path.pop_back();
+     }
+   };
+  descend( f_Block );
+  return( m );
   }
 
 /*--------------------------------------------------------------------------*/
@@ -2282,6 +2335,23 @@ class BranchAndXSolver : public Solver {
  /// SchemeSolve()]
 
  void discardRetainedTree( bool keepScheme = false );
+
+/*--------------------------------------------------------------------------*/
+ /// whether a relevant Variable has changed since the last compute()
+ /** Reads the relevant Variable [see compute()] with their values into
+  * v_outVars, and returns true if \p changedvars and one of them that was
+  * there at the last compute() has another value now. Which ones they are
+  * is found by a pass over the Constraint and the Objective of the Block
+  * and of its sub-Block that are not excluded, linear in their nonzeros,
+  * the Block of the problem being found by descending the sub-Block [see
+  * excluded_in()]: at the first compute() after set_Block() and after the
+  * outstanding changes that may change them (Variable or Constraint added
+  * or removed, a Function whose Variable change, the Objective, a physical
+  * change, another set of excluded Block). Otherwise the list of the last
+  * pass is reused, and only the values of its Variable are read, which
+  * costs nothing when there are none, the common case. */
+
+ bool outside_changed( bool changedvars );
 
 /*--------------------------------------------------------------------------*/
  /// forget the frontier of a solve stopped by a budget, which a change has
@@ -2659,6 +2729,13 @@ class BranchAndXSolver : public Solver {
  /// what the outstanding Modification change [see Modification::changes()],
  /// 0 if there are none
  Modification::ModConcern changes;
+
+ /// the relevant Variable [see compute()], each with its value at the last
+ /// compute(), once per term [see outside_changed()]
+ std::vector< std::pair< const ColVariable * , double > > v_outVars;
+
+ /// whether v_outVars has been read since the last change of the Block
+ bool f_outRead = false;
 
  /// nodes pruned as sub-optimal, to be revisited on an objective change
  std::list< ExploringNode * > subOptimalNodes;
