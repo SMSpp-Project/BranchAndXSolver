@@ -135,6 +135,14 @@ The cases are:
   branch-and-bound of the schemes (`intBnXIncremental`, `test_incremental`),
   each value compared with that of a solve from scratch, and the nodes of
   either printed; with `intBnXIncremental` at 0, the scheme keeps no tree.
+- a relaxation whose branching issues `Modification` of the data of the
+  `Variable` of the `Block` (`BoxFixing`, `test_own_branching_Modification`):
+  they are not changes of the problem, so the own serial exploration and
+  the sequential scheme evaluate at each re-solve the nodes of the same
+  `BranchAndXSolver` with a branching that issues none, a `compute()` with
+  nothing changed evaluates none, also by the stealing scheme on 4 workers,
+  and a `Variable` fixed and freed between two `compute()` still discards
+  the kept tree;
 - the kinds of `Modification` read (`concerned_by()`), with `BoxColumns`
   and `BoxPhysical`, the `BoxRelaxation` that read only some kinds
   (`InnerBSCfg-columns.txt` and `InnerBSCfg-columns-mixed.txt`):
@@ -220,6 +228,7 @@ The additional configurations, read from this directory, are:
 | [InnerBSCfg-slow.txt](InnerBSCfg-slow.txt) | A relaxation of 2 milliseconds a node, stopped by its own time limit, whose evaluation the time budget of a solve interrupts: the node stays in the frontier that the next solve resumes. |
 | [InnerBSCfg-time-probe.txt](InnerBSCfg-time-probe.txt) | Propagated time limits, restoration of the original limit, and no stale result extraction after an expired budget. |
 | [BXCfg.txt](BXCfg.txt) | The `ComputeConfig` of the solves from scratch of `test_incremental`. |
+| [InnerBSCfg-fixing.txt](InnerBSCfg-fixing.txt), [BXCfg-reopt-fixing.txt](BXCfg-reopt-fixing.txt), [BXCfg-reopt-scheme-fixing.txt](BXCfg-reopt-scheme-fixing.txt), [BXCfg-reopt-scheme-steal-fixing.txt](BXCfg-reopt-scheme-steal-fixing.txt) | The `BoxFixing` of `test_own_branching_Modification`, by the own serial exploration and by the schemes sequential and stealing on 4 workers, all keeping their tree. |
 | [BXCfg-reopt.txt](BXCfg-reopt.txt), [BXCfg-reopt-scheme.txt](BXCfg-reopt-scheme.txt), [BXCfg-reopt-scheme-sequential.txt](BXCfg-reopt-scheme-sequential.txt), [BXCfg-reopt-scheme-shared.txt](BXCfg-reopt-scheme-shared.txt), [BXCfg-reopt-scheme-lazy.txt](BXCfg-reopt-scheme-lazy.txt) | The kept trees of `test_incremental`: the own serial exploration, and the schemes stealing, sequential and shared, and lazily. |
 
 ## Parallelism covered

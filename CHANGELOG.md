@@ -244,6 +244,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `BranchAndXSolver::add_Modification()` passes on to the inner Solver, but
+  does not keep, the `Modification` that come while `compute()` runs, which
+  are those of the inner Solver themselves: a relaxation whose branching
+  acts on the `Block` by its `Modification` (say, the fixings of
+  `LagrangianDualRelaxationSolver` with `intApplyStrategy` 1) made the next
+  `compute()` read a change of the data of the `Variable`, which discarded
+  the tree kept by `intReoptimize` and by `intBnXIncremental` at every
+  re-solve and solved again a problem that had not changed. A
+  `Modification` that comes between two `compute()` is kept as before. The
+  unit test checks it with `InnerBSCfg-fixing.txt`
 - `set_Block()`, and the change of the `BlockSolverConfig` of the inner
   `Solver`, delete the `Solver` of the `BlockSolverConfig` just made when
   its `ComputeConfig` or its `set_Block()` throws, which was leaked

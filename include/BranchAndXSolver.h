@@ -1151,12 +1151,19 @@ class BranchAndXSolver : public Solver {
   * kind [see Modification::is_of_concern_to()], as the Block would do if they
   * were registered to it, unless the Modification of this Solver are
   * inhibited [see Solver::inhibit_Modification()], in which case neither
-  * this Solver nor its inner ones see it. */
+  * this Solver nor its inner ones see it. One that comes while compute()
+  * runs is passed on but not kept: nobody else changes the Block then, so
+  * it is a change made by the inner Solver themselves, such as a branching
+  * Change that acts on the Block by its Modification [see
+  * ChangeSolver::apply()] and is undone before compute() returns; kept, it
+  * would read as a change of the problem and discard the kept tree [see
+  * keeps_tree()]. */
 
  void add_Modification( sp_Mod & mod ) override {
   if( f_no_Mod )
    return;
-  Solver::add_Modification( mod );
+  if( ! f_computing.load( std::memory_order_acquire ) )
+   Solver::add_Modification( mod );
   for( auto slvr : v_created )
    if( mod->is_of_concern_to( slvr->concerned_by() ) )
     slvr->add_Modification( mod );
@@ -2678,6 +2685,11 @@ class BranchAndXSolver : public Solver {
 
  /// node evaluations in the current compute(), also shared by DFS workers
  std::atomic< long > f_evaluated_nodes{ 0 };
+
+ /// whether compute() is running, when the Modification come from the
+ /// inner Solver, also from the threads of the workers [see
+ /// add_Modification()]
+ std::atomic< bool > f_computing{ false };
 
  /// what the current compute() does of the frontier [see
  /// get_frontier_counts()]

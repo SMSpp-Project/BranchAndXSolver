@@ -2464,6 +2464,15 @@ int BranchAndXSolver::compute( bool changedvars )
  // outside_changed()]
  if( outside_changed( changedvars ) )
   changes = Modification::eModAll;
+ // from now on the Modification are those of the inner Solver, not kept
+ // [see add_Modification()], also on errors and exceptions
+ struct Computing {
+  std::atomic< bool > & flag;
+  explicit Computing( std::atomic< bool > & f ) : flag( f ) {
+   flag.store( true , std::memory_order_release );
+   }
+  ~Computing() { flag.store( false , std::memory_order_release ); }
+  } computing( f_computing );
  // the frontier of a file [see strRestartFile], read once and before
  // anything else, so that a file that cannot be read leaves all as it was
  const bool restarted = f_restartPending && ( treeExplorer == OwnExplorer );

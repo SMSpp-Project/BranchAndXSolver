@@ -157,6 +157,9 @@ class BoundChange : public Change {
   group.putAtt( "exact" , netCDF::NcInt() , f_exact ? 1 : 0 );
   }
 
+ /// the index of the BoxConstraint
+ [[nodiscard]] std::size_t index( void ) const { return( f_i ); }
+
  void deserialize( const netCDF::NcGroup & group ) override {
   int i , e;
   group.getAtt( "index" ).getValues( & i );
@@ -411,6 +414,32 @@ class BoxRelaxation : public BoxBase , public RelaxationSolver {
  };  // end( class( BoxRelaxation ) )
 
 SMSpp_insert_in_factory_cpp_0( BoxRelaxation );
+
+/*--------------------------------------------------------------------------*/
+/*---------------------------- CLASS BoxFixing -----------------------------*/
+/*--------------------------------------------------------------------------*/
+/// the BoxRelaxation whose branching also acts on the ColVariable of the
+/// Block by Modification, as a relaxation that fixes them does: each
+/// Change fixes and frees the ColVariable of its BoxConstraint, which
+/// leaves the problem as it was but issues two Modification of the data of
+/// the Variable
+
+class BoxFixing : public BoxRelaxation
+{
+ public:
+
+ Change * apply( Change * chg , bool doUndo = false ) override {
+  auto undo = BoxRelaxation::apply( chg , doUndo );
+  auto & x = ( *f_x )[ static_cast< BoundChange * >( chg )->index() ];
+  x.is_fixed( true , eModBlck );
+  x.is_fixed( false , eModBlck );
+  return( undo );
+  }
+
+ SMSpp_insert_in_factory_h;
+ };
+
+SMSpp_insert_in_factory_cpp_0( BoxFixing );
 
 /// A controlled failure at the root or first child for the CSV regression.
 class BoxLogFailure : public BoxRelaxation
@@ -4110,6 +4139,128 @@ void test_incremental( void )
  }
 
 /*--------------------------------------------------------------------------*/
+/// the Modification that the branching of the relaxation issues on the
+/// Block while compute() runs [see BoxFixing] are not changes of the
+/// problem: by the own serial exploration and by the sequential scheme,
+/// both keeping their tree, each re-solve evaluates the nodes of the same
+/// BranchAndXSolver with the BoxRelaxation, whose branching issues none,
+/// and a compute() with nothing changed evaluates none; a change of the
+/// data of a Variable between two compute() (one fixed and freed again)
+/// still discards the kept tree. By the stealing scheme, whose workers
+/// branch on copies of the Block, the nodes are not deterministic, and a
+/// compute() with nothing changed evaluates none. Each value is that of a
+/// solve from scratch
+
+void test_own_branching_Modification( void )
+{
+ std::cout << "re-solves of a kept tree with a branching that issues "
+           << "Modification" << std::endl;
+ const auto user_fixing = []( Instance & i ) {
+  ( *i.x )[ 1 ].is_fixed( true );
+  ( *i.x )[ 1 ].is_fixed( false );
+  };
+ const std::vector< std::pair< std::string ,
+                    std::function< void( Instance & ) > > > steps = {
+  { "nothing" , []( Instance & ) {} } ,
+  { "tightened bound" , tighten } ,
+  { "objective either way" ,
+    []( Instance & i ) { reweigh( i , 2 , 2.5 , 1 ); } } ,
+  { "nothing again" , []( Instance & ) {} } ,
+  { "Variable fixed and freed" , user_fixing } ,
+  { "relaxed bound" , relax }
+  };
+
+ // the BranchAndXSolver with BoxFixing and its twin with BoxRelaxation,
+ // none if the nodes are not deterministic
+ const std::vector< std::pair< std::string , std::string > > cfgs = {
+  { "BXCfg-reopt-fixing.txt" , "BXCfg-reopt.txt" } ,
+  { "BXCfg-reopt-scheme-fixing.txt" , "BXCfg-reopt-scheme-sequential.txt" } ,
+  { "BXCfg-reopt-scheme-steal-fixing.txt" , "" } };
+
+ for( const auto & [ cfg , twin ] : cfgs )
+  for( bool max : { false , true } ) {
+   const bool scheme = ( cfg.find( "scheme" ) != std::string::npos );
+   auto fix = make( max ? 11 : 7 , max );
+   auto ref = make( max ? 11 : 7 , max );
+   auto scratch = make( max ? 11 : 7 , max );
+   Solver * bf = nullptr;
+   Solver * br = nullptr;
+   Solver * bs = nullptr;
+   try {
+    bf = bnx_of( cfg );
+    br = bnx_of( twin.empty() ? std::string( "BXCfg.txt" ) : twin );
+    bs = bnx_of( "BXCfg.txt" );
+    }
+   catch( std::exception & e ) {
+    check( false , cfg + ": " + e.what() );
+    delete bf;
+    delete br;
+    destroy( fix );
+    destroy( ref );
+    destroy( scratch );
+    continue;
+    }
+   fix.block->register_Solver( bf );
+   ref.block->register_Solver( br );
+   scratch.block->register_Solver( bs );
+   for( std::size_t k = 0 ; k <= steps.size() ; ++k ) {
+    const std::string name = cfg + ( max ? ", max, " : ", min, " ) +
+                             ( k ? steps[ k - 1 ].first : "first solve" );
+    if( k ) {
+     steps[ k - 1 ].second( fix );
+     steps[ k - 1 ].second( ref );
+     steps[ k - 1 ].second( scratch );
+     }
+    int sf = Solver::kError , sr = Solver::kError , ss = Solver::kError;
+    int nf = 0 , nr = 0;
+    try {
+     nf = BoxBase::n_compute;
+     sf = bf->compute();
+     nf = BoxBase::n_compute - nf;
+     nr = BoxBase::n_compute;
+     sr = br->compute();
+     nr = BoxBase::n_compute - nr;
+     ss = bs->compute();
+     }
+    catch( std::exception & e ) {
+     check( false , name + ": compute() threw " + e.what() );
+     break;
+     }
+    const auto rep = static_cast< BranchAndXSolver * >( bf )
+                                                   ->get_kept_tree_repair();
+    const double vf = bf->get_var_value() , vs = bs->get_var_value();
+    const bool nothing = k && ( steps[ k - 1 ].first.substr( 0 , 7 ) ==
+                                "nothing" );
+    const bool fixed = k && ( steps[ k - 1 ].first ==
+                              "Variable fixed and freed" );
+    std::cout << std::left << std::setw( 60 ) << name << std::right
+              << " nodes " << std::setw( 3 ) << nf << " / "
+              << std::setw( 3 ) << nr << " leaves " << std::setw( 3 )
+              << rep.leaves << std::endl;
+    check( ( sf == Solver::kOK ) && ( sr == Solver::kOK ) &&
+           ( ss == Solver::kOK ) &&
+           ( std::abs( vf - vs ) <= tol * std::max( 1.0 , std::abs( vs ) ) ) ,
+           name + ": status " + std::to_string( sf ) + " value " +
+           std::to_string( vf ) + ", from scratch status " +
+           std::to_string( ss ) + " value " + std::to_string( vs ) );
+    if( nothing )
+     check( nf == 0 , name + ": " + std::to_string( nf ) + " nodes "
+            "evaluated with nothing changed" );
+    if( ! twin.empty() )
+     check( nf == nr , name + ": " + std::to_string( nf ) + " nodes, " +
+            std::to_string( nr ) + " with a branching that issues no "
+            "Modification" );
+    if( scheme && k && ( ! nothing ) )
+     check( fixed ? ( rep.leaves == 0 ) : ( rep.leaves > 0 ) ,
+            name + ": " + std::to_string( rep.leaves ) + " leaves kept" );
+    }
+   destroy( fix );
+   destroy( ref );
+   destroy( scratch );
+   }
+ }
+
+/*--------------------------------------------------------------------------*/
 /// re-solves of a kept tree [see intBnXIncremental] of a Block with
 /// sub-Block, the first of which has a weight of the Objective other than 1
 /// [see Block::set_objective_weight()], after a change of the constant of
@@ -4842,6 +4993,7 @@ int main( void )
   test_inhibited_Modification ,
   test_integrality_change ,
   test_incremental ,
+  test_own_branching_Modification ,
   test_incremental_weighted_objective ,
   test_kept_tree_growth ,
   test_compute_unlock ,
