@@ -659,7 +659,11 @@ static void take_certificate( std::vector< BoundCertificate * > * certs ,
  * [see RelaxationSolver::get_bound_certificate()] is stored in the position
  * of the relaxation, nullptr for those not computed. With \p iters, the
  * iterations of the relaxations computed are added to it [see
- * ThinComputeInterface::get_elapsed_iterations()].
+ * ThinComputeInterface::get_elapsed_iterations()]. With \p sources, each
+ * true solution read is counted in sources[ s ], s being its source [see
+ * RelaxationSolver::get_true_solution_source()], and one that becomes the
+ * incumbent also in sources[ eNumTrueSolutionSources + s ] [see
+ * BranchAndXSolver::get_incumbent_sources()].
  *  @return the sol_type [see Solver.h] of the computation */
 
 static int computeRelaxations(
@@ -673,7 +677,8 @@ static int computeRelaxations(
                   double relAcc = 0 , double absAcc = 0 ,
                   int nThreads = 1 , std::mutex * incumbentMutex = nullptr ,
                   std::vector< BoundCertificate * > * certs = nullptr ,
-                  long * iters = nullptr )
+                  long * iters = nullptr ,
+                  std::atomic< long > * sources = nullptr )
 {
  if( certs ) {
   for( auto c : *certs )
@@ -740,6 +745,15 @@ static int computeRelaxations(
 		  : static_cast< long double >( bound ) < primal - tolerance )
     return( Solver::kError );
 
+   // the source of the solution [see get_incumbent_sources()]
+   int source = sources ? rs->get_true_solution_source()
+                        : RelaxationSolver::eNoTrueSolution;
+   if( ( source <= RelaxationSolver::eNoTrueSolution ) ||
+       ( source >= RelaxationSolver::eNumTrueSolutionSources ) )
+    source = RelaxationSolver::eNoTrueSolution;
+   else
+    sources[ source ].fetch_add( 1 , std::memory_order_relaxed );
+
    if( improves( primal , incumbentCell->load() , minimizing ) ) {
     // the solution is read before incumbentMutex is taken, since reading it
     // locks the Block of the Solver: under the mutex only the incumbent is
@@ -758,6 +772,9 @@ static int computeRelaxations(
       bestSol = candidate.release();
       bestBound = primal;
       incumbentCell->store( primal );
+      if( source != RelaxationSolver::eNoTrueSolution )
+       sources[ RelaxationSolver::eNumTrueSolutionSources + source ].
+	 fetch_add( 1 , std::memory_order_relaxed );
       }
      }
     }
@@ -1015,7 +1032,8 @@ static int initializeRoot(
                   const Deadline deadline ,
                   RelaxationSolver * & branchSolver ,
                   std::mutex & globalMutex ,
-                  double relAcc , double absAcc , long * iters = nullptr )
+                  double relAcc , double absAcc , long * iters = nullptr ,
+                  std::atomic< long > * sources = nullptr )
 {
  rootNode->initializeBound( minimizing );
  rootNode->set_evaluated( true );
@@ -1023,7 +1041,8 @@ static int initializeRoot(
  int res = computeRelaxations( f_RelaxationSolvers , rootNode , minimizing ,
                                bestBound , bestSol , incumbentCell ,
                                deadline , toPrune , branchSolver , relAcc ,
-                               absAcc , 1 , &globalMutex , nullptr , iters );
+                               absAcc , 1 , &globalMutex , nullptr , iters ,
+                               sources );
  if( toPrune || ( res != ThinComputeInterface::kOK ) )
   return( res );
  res = computeHeuristic( f_HeuristicSolvers , rootNode , minimizing ,
@@ -1048,7 +1067,8 @@ static int initializeRoot(
  * \p toPrune / \p branchSolver, and marks the node infeasible [see
  * Node::set_infeasible()] when its relaxation has no solution. \p certs,
  * if any, receives the certificates of the bounds of the relaxations [see
- * computeRelaxations()], and \p iters, if any, their iterations.
+ * computeRelaxations()], \p iters, if any, their iterations, and \p
+ * sources, if any, the sources of their true solutions.
  *  @return the sol_type [see Solver.h] of the evaluation */
 
 static int evaluateNode(
@@ -1066,7 +1086,8 @@ static int evaluateNode(
                   std::mutex * incumbentMutex = nullptr ,
                   bool moveToNode = true ,
                   std::vector< BoundCertificate * > * certs = nullptr ,
-                  long * iters = nullptr )
+                  long * iters = nullptr ,
+                  std::atomic< long > * sources = nullptr )
 {
  if( moveToNode )                  // with the lazy protocol the solvers have
   moveSolverToSon( node , &solvers );  // already been moved to the node
@@ -1094,7 +1115,7 @@ static int evaluateNode(
                                bestSol , incumbentCell , deadline , toPrune ,
                                branchSolver , relAcc ,
                                absAcc , nThreads , incumbentMutex , certs ,
-                               iters );
+                               iters , sources );
  if( ( res != Solver::kOK ) || toPrune )
   return( timed( res ) );
 
@@ -1559,6 +1580,9 @@ struct BXContext {
  long valid = 0;                         ///< the first with this numbering
  /// with keep, the evaluations of nodes evaluated at an earlier epoch
  std::atomic< long > reevaluated{ 0 };
+ /// the counts of the sources of the true solutions, nullptr if none [see
+ /// BranchAndXSolver::get_incumbent_sources()]
+ std::atomic< long > * sources = nullptr;
 
  /// the sign that turns a value of the Block into one to minimize
  [[nodiscard]] double sign( void ) const { return( minimizing ? 1 : -1 ); }
@@ -1727,7 +1751,7 @@ class BXWorker {
                                 f_best , f_sol , & f_cell , f_c.deadline ,
                                 toPrune , bs , 1 , f_c.relTol , f_c.absTol ,
                                 f_c.globalMutex , nullptr , false , nullptr ,
-                                f_st ? & iters : nullptr );
+                                f_st ? & iters : nullptr , f_c.sources );
   if( f_st )
    f_st->evaluated( n.get() , n->parent.get() ,
                     seconds_since( evalStart ) , iters );
@@ -2568,6 +2592,8 @@ int BranchAndXSolver::compute( bool changedvars )
  f_state = kStillRunning;
  f_evaluated_nodes.store( 0 , std::memory_order_relaxed );
  f_frontier_counts = FrontierCounts();
+ for( auto & c : f_sources )
+  c.store( 0 , std::memory_order_relaxed );
  f_stats = f_log && ( logVerb >= 1 );
  f_serialStats = ExploreStats();
  f_rampTime = -1;
@@ -2987,7 +3013,7 @@ int BranchAndXSolver::reseedFrontier( OpenList & open ,
 			    nodeBranchSolver , relTol , absTol ,
 			    maxThreadForSolvers , nullptr ,
 			    collect ? &certs : nullptr ,
-			    f_stats ? &iters : nullptr );
+			    f_stats ? &iters : nullptr , f_sources.data() );
   if( collect )
    F->set_certificates( std::move( certs ) );
   else  // the old ones refer to the data before the change
@@ -3206,7 +3232,8 @@ int BranchAndXSolver::explore( OpenList & open , std::mutex & globalMutex ,
 		       prunedHere ,
 		       branchSolver , maxThreadForSolvers , relTol , absTol ,
 		       globalMutex , nullptr , false ,
-		       collect ? &certs : nullptr , f_stats ? &iters : nullptr );
+		       collect ? &certs : nullptr , f_stats ? &iters : nullptr ,
+		       f_sources.data() );
    if( f_stats )
     f_serialStats.evaluated( currentNode , currentNode->get_parent() ,
                              std::chrono::duration< double >(
@@ -3321,7 +3348,7 @@ int BranchAndXSolver::explore( OpenList & open , std::mutex & globalMutex ,
 		    f_incumbentCell , f_deadline , toPrune , branchSolver ,
 		    maxThreadForSolvers , relTol , absTol , globalMutex ,
 		    nullptr , true , collect ? &certs : nullptr ,
-		    f_stats ? &iters : nullptr );
+		    f_stats ? &iters : nullptr , f_sources.data() );
     if( f_stats )
      f_serialStats.evaluated( new_node , currentNode ,
                               std::chrono::duration< double >(
@@ -3659,7 +3686,8 @@ int BranchAndXSolver::treeSolve( std::mutex & globalMutex , bool resume )
      initializeRoot( &f_RelaxationSolvers , &f_HeuristicSolvers , rootNode ,
 		     minimizing , bestBound , bestSolution , f_incumbentCell ,
 		     f_deadline , branchSolver , globalMutex , relTol ,
-		     absTol , f_stats ? &iters : nullptr );
+		     absTol , f_stats ? &iters : nullptr ,
+		     f_sources.data() );
    if( f_stats )
     f_serialStats.evaluated( rootNode , nullptr ,
                              std::chrono::duration< double >(
@@ -3781,7 +3809,7 @@ int BranchAndXSolver::workerDFS( Node * currentNode ,
 			 f_deadline , toPrune , branchSolver , 1 , relTol ,
 			 absTol ,
 			 incumbentMutex , &incumbentMutex , true , nullptr ,
-			 st ? &iters : nullptr );
+			 st ? &iters : nullptr , f_sources.data() );
  if( st )
   st->evaluated( currentNode , father , seconds_since( evalStart ) , iters );
  if( inconclusive( res ) ) {
@@ -3942,7 +3970,7 @@ int BranchAndXSolver::ParallelDFSSolve( std::mutex & globalMutex , int K ,
                         rootNode , minimizing , bestBound , bestSolution ,
                         f_incumbentCell , f_deadline , branchSolver ,
                         globalMutex , relTol , absTol ,
-                        f_stats ? &iters : nullptr );
+                        f_stats ? &iters : nullptr , f_sources.data() );
   if( f_stats )
    f_serialStats.evaluated( rootNode , nullptr ,
                             seconds_since( rampStart ) , iters );
@@ -4008,7 +4036,7 @@ int BranchAndXSolver::ParallelDFSSolve( std::mutex & globalMutex , int K ,
 			bestSolution , f_incumbentCell , f_deadline , toPrune ,
 			nodeBranchSolver , 1 , relTol , absTol , globalMutex ,
 			nullptr , true , nullptr ,
-			f_stats ? &iters : nullptr );
+			f_stats ? &iters : nullptr , f_sources.data() );
     if( f_stats )
      f_serialStats.evaluated( new_node , currentNode ,
                               seconds_since( evalStart ) , iters );
@@ -4223,7 +4251,8 @@ int BranchAndXSolver::ParallelDFSSolve( std::mutex & globalMutex , int K ,
                              bestSolution , f_incumbentCell , f_deadline ,
                              toPrune , nodeBranchSolver , 1 , relTol ,
                              absTol , incumbentMutex , &incumbentMutex ,
-                             true , nullptr , st ? &iters : nullptr );
+                             true , nullptr , st ? &iters : nullptr ,
+                             f_sources.data() );
       if( st )
        st->evaluated( node , node->get_parent() ,
                       seconds_since( evalStart ) , iters );
@@ -4316,7 +4345,8 @@ int BranchAndXSolver::ParallelDFSSolve( std::mutex & globalMutex , int K ,
 				    f_incumbentCell ,
 				    f_deadline , toPrune , nodeBranchSolver ,
 				    relTol , absTol , 1 , &incumbentMutex ,
-				    nullptr , st ? &iters : nullptr );
+				    nullptr , st ? &iters : nullptr ,
+				    f_sources.data() );
        if( RV == Solver::kOK && ! toPrune )
 	RV = computeHeuristic( &ws.heuristic , new_node , minimizing ,
 			       bestBound ,
@@ -4550,6 +4580,7 @@ int BranchAndXSolver::SchemeSolve( std::mutex & globalMutex , int K )
  BXContext c( relTol , absTol , minimizing , boundingProtocol == Eager ,
               globalMutex , f_deadline , * f_incumbentCell ,
               f_evaluated_nodes );
+ c.sources = f_sources.data();
  for( auto & ws : v_workerSolvers ) {
   c.relaxation.push_back( & ws.relaxation );
   c.heuristic.push_back( & ws.heuristic );

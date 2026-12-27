@@ -54,6 +54,7 @@
 /*--------------------------------------------------------------------------*/
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <climits>
@@ -1321,6 +1322,38 @@ class BranchAndXSolver : public Solver {
 
  [[nodiscard]] const FrontierCounts & get_frontier_counts( void ) const {
   return( f_frontier_counts );
+  }
+
+/*--------------------------------------------------------------------------*/
+ /// where the true solutions of the last compute() come from
+ /** The true solutions that the RelaxationSolver have given in the last
+  * compute(), counted by their source [see
+  * RelaxationSolver::get_true_solution_source()]: found[ s ] those of
+  * source s whose value has been read (the solution of the relaxation, its
+  * rounding or a heuristic, eNoTrueSolution never), and taken[ s ] those of
+  * them that have become the incumbent, i.e., that have bettered the one
+  * there was (that of a worker in the schemes, see intTreeExplorer). Their
+  * sum over s is thus the number of times that the incumbent has been
+  * replaced by a RelaxationSolver, the :ChangeSolver heuristics apart. In
+  * the parallel explorations the counts depend on the order in which the
+  * workers meet the solutions. All zero before the first compute(), or
+  * when an unchanged problem reuses its answer. */
+
+ struct IncumbentSources {
+  /// the true solutions read, by source
+  std::array< long , RelaxationSolver::eNumTrueSolutionSources > found{};
+  /// of them, those that have become the incumbent, by source
+  std::array< long , RelaxationSolver::eNumTrueSolutionSources > taken{};
+  };
+
+ [[nodiscard]] IncumbentSources get_incumbent_sources( void ) const {
+  IncumbentSources is;
+  for( int k = 0 ; k < RelaxationSolver::eNumTrueSolutionSources ; ++k ) {
+   is.found[ k ] = f_sources[ k ].load( std::memory_order_relaxed );
+   is.taken[ k ] = f_sources[ RelaxationSolver::eNumTrueSolutionSources + k ]
+                    .load( std::memory_order_relaxed );
+   }
+  return( is );
   }
 
 /*--------------------------------------------------------------------------*/
@@ -2714,6 +2747,12 @@ class BranchAndXSolver : public Solver {
  /// what the current compute() does of the frontier [see
  /// get_frontier_counts()]
  FrontierCounts f_frontier_counts;
+
+ /// the true solutions of the current compute() by source, those read and
+ /// then those taken as the incumbent, which the workers share [see
+ /// get_incumbent_sources()]
+ std::array< std::atomic< long > ,
+             2 * RelaxationSolver::eNumTrueSolutionSources > f_sources{};
 
  /// whether the current compute() gathers ExploreStats [see intLogVerb]
  bool f_stats = false;
