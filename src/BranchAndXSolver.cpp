@@ -1982,6 +1982,35 @@ struct BXSearch {
  bool operator==( const BXSearch & ) const = default;
  };
 
+/// the restart of a re-solve of the tree kept [see
+/// PB::BBRestartPolicy]: from the root when the seeds are more than rho
+/// times the nodes evaluated by the last search from the root, counted
+/// by the BranchAndXSolver (the eager bounding protocol evaluates the
+/// children when it branches, out of the evaluations that the scheme
+/// counts, which are then only the nodes branched or extracted), and
+/// also when the repair has lost the bound of every leaf: then each leaf
+/// must be evaluated again, about half of the nodes of the tree, with no
+/// bound to choose among them, while the search from the root keeps the
+/// incumbent and prunes with it
+
+struct BXRestart : PB::BBRestartPolicy {
+ std::uint64_t evaluated = 1;  ///< by the last search from the root
+ /// the counters of the repair under way, those of the kept tree
+ const PB::BBRepairStats * repair = nullptr;
+
+ [[nodiscard]] bool scratch( ADS::ReoptStats s ) const {
+  if( ( rho > 0 ) && repair && ( repair->leaves > 0 ) &&
+      ( repair->lost >= repair->leaves ) )
+   return( true );
+  s.size = std::size_t( evaluated );
+  return( PB::BBRestartPolicy::scratch( s ) );
+  }
+ };
+
+/// the branch-and-bound that keeps the tree [see BXRestart]
+using BXInc = PB::IncrementalBranchAndBound< BXTree , ADS::ThreadPool ,
+                                             PB::NullObserver , BXRestart >;
+
 /// the tree kept by the branch-and-bound of the schemes across the solves
 /// [see BranchAndXSolver::SchemeSolve()]: the problem, whose BXContext is
 /// that of the solve under way, the IncrementalBranchAndBound that keeps
@@ -1991,10 +2020,12 @@ struct BXKept {
 
  BXKept( const PB::ParallelBBOptions & o , PB::BBScheme s , BXSearch p )
   : t{ nullptr } , inc( t , o , s , PB::BBRepair::per_leaf ) ,
-    search( std::move( p ) ) {}
+    search( std::move( p ) ) {
+  inc.policy().repair = & inc.repair_stats();
+  }
 
  BXTree t;                                       ///< the problem
- PB::IncrementalBranchAndBound< BXTree > inc;    ///< the kept tree
+ BXInc inc;                                      ///< the kept tree
  BXSearch search;                                ///< its parameters
  /// the value of the incumbent, in the sense of the Block, NaN if none
  double value = std::numeric_limits< double >::quiet_NaN();
@@ -2144,13 +2175,77 @@ bool satisfies( const Modification & mod )
  }
 
 /*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -*/
-/// tells the tree kept that its incumbent stays, with its value computed
-/// again out of the Objective of the Block b if they have changed, when its
-/// solution, written in b, satisfies every Modification told that may
-/// shrink the region [see satisfies()]; sign turns a value of b into one
-/// of the search, and rs are the relaxations, which tell how much each
-/// Objective counts [see objective_value()]; otherwise the incumbent is
-/// left to the rules of the events told
+/// whether the values of the Variable, feasible before the Modification
+/// mod that may shrink the region, are feasible after it: by satisfies()
+/// for a RowConstraint and for a Variable made integer, otherwise by the
+/// is_feasible() of the Block of mod, on its physical representation if
+/// mod is physical and on the abstract one otherwise
+
+bool still_feasible( const Modification & mod )
+{
+ if( satisfies( mod ) )
+  return( true );
+ if( auto cm = dynamic_cast< const ConstraintMod * >( & mod ) )
+  if( dynamic_cast< RowConstraint * >( cm->constraint() ) )
+   return( false );
+ if( auto vm = dynamic_cast< const VariableMod * >( & mod ) )
+  if( auto v = dynamic_cast< ColVariable * >( vm->variable() ) ;
+      v && v->is_integer() )
+   return( false );
+ const auto b = mod.get_Block();
+ return( b && b->is_feasible( ! mod.is_physical() ) );
+ }
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -*/
+/// whether the Modification told change the region (shrinks: it may
+/// shrink) or the objective (objective)
+
+void what_changes( const std::vector< sp_Mod > & told , bool & shrinks ,
+                   bool & objective )
+{
+ shrinks = objective = false;
+ for( const auto & m : told ) {
+  const auto c = m->changes();
+  shrinks |= Modification::may_shrink_region( c );
+  objective |= ( c & ( Modification::eObjUp | Modification::eObjDown ) ) !=
+               0;
+  }
+ }
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -*/
+/// the value, in the sense of the Block b, of the incumbent sol of value v
+/// after the Modification told, NaN if it is lost: sol is written in b,
+/// it has to be still feasible after every one that may shrink the region
+/// [see still_feasible()], and its value is computed again out of the
+/// Objective of b if they have changed it, which needs evaluable [see
+/// objective_value()], rs being the relaxations, which tell how much each
+/// Objective counts
+
+double survives( const std::vector< sp_Mod > & told , Solution * sol ,
+                 double v , bool evaluable , Block * b , const BXRelax & rs )
+{
+ static constexpr double NaN = std::numeric_limits< double >::quiet_NaN();
+ bool shrinks , objective;
+ what_changes( told , shrinks , objective );
+ if( ! ( shrinks || objective ) )
+  return( v );
+ if( objective && ! evaluable )
+  return( NaN );
+ sol->write( b );
+ for( const auto & m : told )
+  if( Modification::may_shrink_region( m->changes() ) &&
+      ! still_feasible( *m ) )
+   return( NaN );
+ return( objective ? objective_value( rs , b , b ) : v );
+ }
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -*/
+/// tells the tree kept that its incumbent stays when it survives the
+/// Modification told [see survives()], with its value computed again if
+/// they have changed the objective; sign turns a value of the Block b into
+/// one of the search; a change of neither the region nor the objective
+/// tells nothing, and an incumbent lost is left to the rules of the events
+/// told
 
 void revalue( BXKept & kept , const std::vector< sp_Mod > & told ,
               Block * b , double sign , const BXRelax & rs )
@@ -2158,24 +2253,14 @@ void revalue( BXKept & kept , const std::vector< sp_Mod > & told ,
  const auto & n = kept.inc.incumbent_node();
  if( ( ! n ) || ( ! ( *n )->solution ) || std::isnan( kept.value ) )
   return;
- bool shrinks = false;
- bool objective = false;
- for( const auto & m : told ) {
-  const auto c = m->changes();
-  shrinks |= Modification::may_shrink_region( c );
-  objective |= ( c & ( Modification::eObjUp | Modification::eObjDown ) ) !=
-               0;
-  }
- if( ( ! ( shrinks || objective ) ) || ( objective && ! kept.evaluable ) )
+ bool shrinks , objective;
+ what_changes( told , shrinks , objective );
+ if( ! ( shrinks || objective ) )
   return;
- ( *n )->solution->write( b );
- for( const auto & m : told )
-  if( Modification::may_shrink_region( m->changes() ) && ! satisfies( *m ) )
-   return;
- const double v = objective ? objective_value( rs , b , b ) : kept.value;
+ const double v = survives( told , ( *n )->solution.get() , kept.value ,
+                            kept.evaluable , b , rs );
  if( ! std::isnan( v ) )
-  kept.inc.on( PB::IncrementalBranchAndBound< BXTree >::IncumbentRevalued{
-                sign * v } );
+  kept.inc.on( BXInc::IncumbentRevalued{ sign * v } );
  }
 
 /*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -*/
@@ -2220,7 +2305,7 @@ struct BXBatch {
 
 void tell( BXBatch & b , const Modification & m )
 {
- using Inc = PB::IncrementalBranchAndBound< BXTree >;
+ using Inc = BXInc;
  auto & inc = b.kept.inc;
  const auto c = m.changes();
  const bool shrink = Modification::may_shrink_region( c );
@@ -2569,11 +2654,28 @@ int BranchAndXSolver::compute( bool changedvars )
        parallelDFS || astar )
     discardRetainedTree( astar && ( changes != Modification::eModAll ) );
 
+   const double old = bestBound;
    bestBound = no_incumbent();
    // no incumbent yet [see no_incumbent() and
    // GlobalInformation::str_Incumbent] but the cutoff, if any, which the
    // nodes are pruned against as if it were one [see start_incumbent()]
    f_incumbentCell->store( start_incumbent() );
+   // the own serial exploration that keeps its tree keeps the incumbent
+   // too, if it survives the changes [see survives()] and is better than
+   // the cutoff; that of the schemes is told to their tree [see revalue()]
+   if( ( ! astar ) && reoptimize && ( ! parallelDFS ) &&
+       ( changes != Modification::eModAll ) && bestSolution &&
+       ( old != no_incumbent() ) && ( old != start_incumbent() ) ) {
+    const double v = survives( v_changes , bestSolution , old ,
+                               f_incEvaluable , f_Block ,
+                               f_RelaxationSolvers );
+    if( ( ! std::isnan( v ) ) &&
+        improves( v , start_incumbent() , ! f_maximizing ) ) {
+     bestBound = v;
+     f_incumbentCell->store( v );
+     f_frontier_counts.incumbent = true;
+     }
+    }
    }
   // one exploration, parameterized by the open set that the strategy asks
   // for [see treeSolve()]; the only separate one is the parallel depth-first,
@@ -2630,6 +2732,19 @@ int BranchAndXSolver::compute( bool changedvars )
   ( *f_log ) << std::endl;
   if( f_stats )
    logStats( *f_log , f_serialStats , f_rampTime , v_workerStats );
+  }
+
+ // whether the incumbent can be valued again by the Objective of the
+ // Block, for the next compute() of the own serial exploration that keeps
+ // its tree
+ f_incEvaluable = false;
+ if( ( ! astar ) && reoptimize && ( ! parallelDFS ) && bestSolution &&
+     ( bestBound != no_incumbent() ) ) {
+  bestSolution->write( f_Block );
+  const double v = objective_value( f_RelaxationSolvers , f_Block ,
+                                    f_Block );
+  f_incEvaluable = std::abs( v - bestBound ) <=
+                   1e-9 * std::max( 1.0 , std::abs( bestBound ) );
   }
 
  changes = 0;
@@ -4608,8 +4723,11 @@ int BranchAndXSolver::SchemeSolve( std::mutex & globalMutex , int K )
    r.root = kept->root;
    r.time = repairTime + std::max( 0.0 , solveTime - sol.stats.seconds );
    }
-  if( ( ! resolve ) || kept->inc.repair_stats().restarted )
-   kept->root = sol.stats.evaluated;
+  if( ( ! resolve ) || kept->inc.repair_stats().restarted ) {
+   kept->root = std::uint64_t( c.evaluated.load() );
+   kept->inc.policy().evaluated = std::max< std::uint64_t >( kept->root ,
+                                                             1 );
+   }
   // the incumbent of the next re-solve, and whether its value can be
   // computed again out of the Objective [see revalue()]
   kept->value = sol.node ? c.sign() * sol.value

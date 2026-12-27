@@ -4139,6 +4139,79 @@ void test_incremental( void )
  }
 
 /*--------------------------------------------------------------------------*/
+/// a restriction of a bound that leaves the optimum in the region, then a
+/// relaxation of one, each saying that the region only shrinks or only
+/// grows: the re-solves of a kept tree, by the own serial exploration and
+/// by the sequential scheme, keep the incumbent of the compute() before,
+/// the scheme loses no bound after the restriction, and the value is the
+/// optimum in closed form
+
+void test_kept_incumbent( void )
+{
+ std::cout << "the incumbent kept by the re-solves of a kept tree"
+           << std::endl;
+ const auto loose = []( Instance & inst ) {
+  const auto shrink = Modification::eModCnsSide | Modification::eRegnShrink;
+  const auto x = closed_point( inst.data , inst.max );
+  for( std::size_t i = 0 ; i < x.size() ; ++i )
+   if( std::floor( inst.data[ i ].u ) > x[ i ] ) {
+    move_bound( inst , i , true , x[ i ] + 0.5 , shrink );
+    return;
+    }
+  for( std::size_t i = 0 ; i < x.size() ; ++i )
+   if( std::ceil( inst.data[ i ].l ) < x[ i ] ) {
+    move_bound( inst , i , false , x[ i ] - 0.5 , shrink );
+    return;
+    }
+  };
+ const std::vector< std::pair< std::string ,
+                    std::function< void( Instance & ) > > > steps = {
+  { "restriction off the optimum" , loose } , { "relaxed bound" , relax } };
+
+ for( const std::string cfg : { "BXCfg-reopt.txt" ,
+                                "BXCfg-reopt-scheme-sequential.txt" } )
+  for( bool max : { false , true } ) {
+   auto inst = make( max ? 11 : 7 , max );
+   Solver * bk = nullptr;
+   try {
+    bk = bnx_of( cfg );
+    }
+   catch( std::exception & e ) {
+    check( false , cfg + ": " + e.what() );
+    destroy( inst );
+    continue;
+    }
+   inst.block->register_Solver( bk );
+   const auto bx = static_cast< BranchAndXSolver * >( bk );
+   const bool scheme = get_int( bk , "intTreeExplorer" );
+   bk->compute();
+   for( const auto & [ what , step ] : steps ) {
+    const std::string name = cfg + ( max ? ", max, " : ", min, " ) + what;
+    step( inst );
+    const int st = bk->compute();
+    const double v = bk->get_var_value();
+    const double z = closed_form( inst.data , inst.max );
+    const auto & rep = bx->get_kept_tree_repair();
+    const bool kept = scheme ? rep.kept
+                             : bx->get_frontier_counts().incumbent;
+    std::cout << std::left << std::setw( 58 ) << name << std::right
+              << " lost " << rep.lost << " leaves " << rep.leaves
+              << ( kept ? " incumbent kept" : " incumbent lost" )
+              << std::endl;
+    check( ( st == Solver::kOK ) &&
+           ( std::abs( v - z ) <= tol * std::max( 1.0 , std::abs( z ) ) ) ,
+           name + ": status " + std::to_string( st ) + " value " +
+           std::to_string( v ) + " instead of " + std::to_string( z ) );
+    check( kept , name + ": the incumbent is lost" );
+    if( scheme && ( what == steps.front().first ) )
+     check( rep.lost == 0 , name + ": " + std::to_string( rep.lost ) +
+            " bounds lost" );
+    }
+   destroy( inst );
+   }
+ }
+
+/*--------------------------------------------------------------------------*/
 /// the Modification that the branching of the relaxation issues on the
 /// Block while compute() runs [see BoxFixing] are not changes of the
 /// problem: by the own serial exploration and by the sequential scheme,
@@ -4993,6 +5066,7 @@ int main( void )
   test_inhibited_Modification ,
   test_integrality_change ,
   test_incremental ,
+  test_kept_incumbent ,
   test_own_branching_Modification ,
   test_incremental_weighted_objective ,
   test_kept_tree_growth ,

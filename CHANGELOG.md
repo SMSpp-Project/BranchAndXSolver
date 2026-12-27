@@ -164,6 +164,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- the re-solves of a kept tree, by the own serial exploration
+  (`intReoptimize`) and by the scheme explorer (`intBnXIncremental`), keep
+  the incumbent of the last `compute()` when the changes since leave it
+  feasible, with its value computed again if they have changed the
+  `Objective`: when none may shrink the region, or when it is still
+  feasible after each one that may, a change of a `RowConstraint` or one
+  making a `Variable` integer being checked by the values of the `Variable`
+  and any other by the `is_feasible()` of its `Block`. Before, the own
+  exploration dropped it at every re-solve, and the scheme explorer after
+  any restriction but those of a `RowConstraint` or of the integrality;
+  `FrontierCounts::incumbent` says whether the own exploration has kept it,
+  and `test_kept_incumbent` checks both after a restriction that leaves the
+  optimum in the region (with no bound lost) and after an enlargement
+
+- the restart of a re-solve of the tree kept by the scheme explorer
+  compares the seeds with all the nodes evaluated by the last search from
+  the root, those that the eager protocol evaluates as it generates them
+  included, which `KeptTreeRepair::root` gives; it counted only the nodes
+  branched or extracted, about half of them on a binary tree, hence it
+  restarted whenever every leaf was a seed; it also restarts when the
+  repair has lost the bound of every leaf, as evaluating each leaf again
+  costs more than the search from the root, which keeps the incumbent
+
 - the active lock on the queue of the `Modification` is taken by the
   `FlagLock` of SMS++, which does the same, rather than by a private copy of
   it (`ModLock`)
