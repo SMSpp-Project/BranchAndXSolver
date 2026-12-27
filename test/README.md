@@ -124,6 +124,8 @@ The cases are:
 - a change of the `Objective` between two `compute()`, solving from scratch
   and reoptimizing the retained tree (`intReoptimize`), and a `compute()` with
   nothing changed;
+- a change of the `Objective` while the `Modification` of the `Solver` are
+  inhibited (`inhibit_Modification()`), which reaches no inner `Solver`;
 - a change of variable integrality, retaining the tree when valid and
   rebuilding it when necessary, with the result compared against a solve
   from scratch;
@@ -133,6 +135,14 @@ The cases are:
   branch-and-bound of the schemes (`intBnXIncremental`, `test_incremental`),
   each value compared with that of a solve from scratch, and the nodes of
   either printed; with `intBnXIncremental` at 0, the scheme keeps no tree.
+- a relaxation whose branching issues `Modification` of the data of the
+  `Variable` of the `Block` (`BoxFixing`, `test_own_branching_Modification`):
+  they are not changes of the problem, so the own serial exploration and
+  the sequential scheme evaluate at each re-solve the nodes of the same
+  `BranchAndXSolver` with a branching that issues none, a `compute()` with
+  nothing changed evaluates none, also by the stealing scheme on 4 workers,
+  and a `Variable` fixed and freed between two `compute()` still discards
+  the kept tree;
 - the kinds of `Modification` read (`concerned_by()`), with `BoxColumns`
   and `BoxPhysical`, the `BoxRelaxation` that read only some kinds
   (`InnerBSCfg-columns.txt` and `InnerBSCfg-columns-mixed.txt`):
@@ -208,12 +218,17 @@ The additional configurations, read from this directory, are:
 | [InnerBSCfg-mixed-partial.txt](InnerBSCfg-mixed-partial.txt) | Usable and bound-only results are combined in either solver order, serially and in parallel. |
 | [InnerBSCfg-near-bound.txt](InnerBSCfg-near-bound.txt) | Closing within tolerance must retain the computed bound. |
 | [InnerBSCfg-infinite-bound.txt](InnerBSCfg-infinite-bound.txt) | A bound of +Inf (-Inf when maximizing) makes the root infeasible, even with no incumbent. |
+| [InnerBSCfg-overlap.txt](InnerBSCfg-overlap.txt) | Two relaxations that record how many are computed at once: with an identity lent, those of a node evaluated in parallel are computed one at a time. |
 | [InnerBSCfg-parallel-partial.txt](InnerBSCfg-parallel-partial.txt) | Bound-only results retain their bounds and the first unresolved status. |
 | [InnerBSCfg-partial.txt](InnerBSCfg-partial.txt) | Return-code boundaries, missing bounds or solutions, sufficiently advanced results, and resumption. |
+| [InnerBSCfg-exclusions.txt](InnerBSCfg-exclusions.txt) | The sets given to `set_excluded_blocks()` and `set_excluded_objectives()` of the `BranchAndXSolver`, before and after it is registered, reach its inner Solver. |
+| [InnerBSCfg-ignoring.txt](InnerBSCfg-ignoring.txt) | A relaxation that ignores the `OneVarConstraint` of the excluded sub-`Block`: the re-solves of a kept tree whose excluded sub-`Block` bounds a `ColVariable` more tightly than the `Block` give the optimum after a restriction of the box of the `Block`, and an excluded set given after a solve, or cleared, makes the next `compute()` solve the new problem. |
+| [InnerBSCfg-rounding-locked.txt](InnerBSCfg-rounding-locked.txt) | A heuristic whose `Block` another entity of the same thread has locked when its solution improves the incumbent: `compute()` throws `std::runtime_error`, the `Block` stays with its owner, and the next solve finds the optimum. |
 | [InnerBSCfg-throw.txt](InnerBSCfg-throw.txt) | An inner Solver that throws, at the root or deeper, serially, in the re-seeding of a retained tree and in the schemes, must leave none of the Changes of the nodes on the `Block`, and the next solve must find the optimum. |
 | [InnerBSCfg-slow.txt](InnerBSCfg-slow.txt) | A relaxation of 2 milliseconds a node, stopped by its own time limit, whose evaluation the time budget of a solve interrupts: the node stays in the frontier that the next solve resumes. |
 | [InnerBSCfg-time-probe.txt](InnerBSCfg-time-probe.txt) | Propagated time limits, restoration of the original limit, and no stale result extraction after an expired budget. |
 | [BXCfg.txt](BXCfg.txt) | The `ComputeConfig` of the solves from scratch of `test_incremental`. |
+| [InnerBSCfg-fixing.txt](InnerBSCfg-fixing.txt), [BXCfg-reopt-fixing.txt](BXCfg-reopt-fixing.txt), [BXCfg-reopt-scheme-fixing.txt](BXCfg-reopt-scheme-fixing.txt), [BXCfg-reopt-scheme-steal-fixing.txt](BXCfg-reopt-scheme-steal-fixing.txt) | The `BoxFixing` of `test_own_branching_Modification`, by the own serial exploration and by the schemes sequential and stealing on 4 workers, all keeping their tree. |
 | [BXCfg-reopt.txt](BXCfg-reopt.txt), [BXCfg-reopt-scheme.txt](BXCfg-reopt-scheme.txt), [BXCfg-reopt-scheme-sequential.txt](BXCfg-reopt-scheme-sequential.txt), [BXCfg-reopt-scheme-shared.txt](BXCfg-reopt-scheme-shared.txt), [BXCfg-reopt-scheme-lazy.txt](BXCfg-reopt-scheme-lazy.txt) | The kept trees of `test_incremental`: the own serial exploration, and the schemes stealing, sequential and shared, and lazily. |
 
 ## Parallelism covered
@@ -225,9 +240,24 @@ During serial result extraction, each provider writes its own feasible
 zero-cost integer solution before capturing it, so a fractional point left
 by another solver cannot be published as that incumbent.
 
+`test_changed_vars` gives the `Block` a `Constraint` with a `ColVariable`
+that is not of the `Block`: a `compute()` after a change of its value solves
+from scratch with `changedvars` true, and gives the last answer with
+`changedvars` false or with nothing changed, also with the tree kept;
+`test_changed_vars_new_function` gives the `ColVariable` by a new `Function`
+of the `Constraint`, also while the `Modification`s of the
+`BranchAndXSolver` are inhibited.
+`test_lent_sub_Block` gives a sub-`Block` another father, as
+`LagrangianDualSolver` does with the components it holds: its `ColVariable`
+stay of the problem, and its exclusion reaches the inner Solver of the copies
+of a parallel exploration.
+
 The instances of `make()` have a plain `AbstractBlock`, which gives no copy of
 itself: `test_parallel_no_copy` checks that the parallel depth-first
-exploration (`intMaxThread` > 1) is refused with an exception in that case.
+exploration (`intMaxThread` > 1) explores its mirror
+(`AbstractBlock::mirror()`) in that case, and `test_parallel_composite_no_copy` that it does so also when
+the `Block` has a sub-`Block`, whose `get_R3_Block()` throws, and that it is
+refused, saying why, when the mirror misses something.
 Those of `make_copyable()` have a `BoxBlock`, which gives one
 (`get_R3_Block()`), and the `BoundChange` name the `BoxConstraint` by its
 index, so that each worker explores on its own copy; `test_node_state` and

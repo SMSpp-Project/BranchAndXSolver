@@ -17,9 +17,9 @@
 #           $(libADSINC) = the -I$( include directory of ADS )               #
 #           $(BAXSLVSDR) = the directory where the source is                 #
 #                                                                            #
-#   Output: $(BAXSLVOBJ)  = the final object(s) / library                    #
-#           $(BAXSLVH)    = the .h files to include                          #
-#           $(BAXSLVINC)  = the -I$( source directory )                      #
+#   Output: $(BAXSLVOBJ) = the final object(s) / library                     #
+#           $(BAXSLVH)   = the .h files to include                           #
+#           $(BAXSLVINC) = the -I$( source directory )                       #
 #                                                                            #
 #                             Antonio Frangioni                              #
 #                         Dipartimento di Informatica                        #

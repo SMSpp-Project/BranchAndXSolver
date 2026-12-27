@@ -9,14 +9,14 @@
 #   Accordingly, all necessary OBJ, H, -I directives, external libraries +   #
 #   -L< libdirs > are added to the corresponding BnBS* macros.               #
 #                                                                            #
-#   Input:  $(CC)       = compiler command                                   #
-#           $(SW)       = compiler options                                   #
-#           $(BAXSLVSDR)  = the directory where BranchAndXSolver source is   #
+#   Input:  $(CC)        = compiler command                                  #
+#           $(SW)        = compiler options                                  #
+#           $(BAXSLVSDR) = the directory where BranchAndXSolver source is    #
 #                                                                            #
-#   Output: $(BAXSLVOBJ)  = the final object(s) / library                    #
-#           $(BAXSLVLIB)  = external libraries + -L< libdirs >               #
-#           $(BAXSLVH)    = the .h files to include for BranchAndXSolver     #
-#           $(BAXSLVINC)  = the -I$( BranchAndXSolver directory )            #
+#   Output: $(BAXSLVOBJ) = the final object(s) / library                     #
+#           $(BAXSLVLIB) = external libraries + -L< libdirs >                #
+#           $(BAXSLVH)   = the .h files to include for BranchAndXSolver      #
+#           $(BAXSLVINC) = the -I$( BranchAndXSolver directory )             #
 #                                                                            #
 #                             Antonio Frangioni                              #
 #                         Dipartimento di Informatica                        #

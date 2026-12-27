@@ -9,6 +9,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- the unit test re-solves the kept tree also after a change of the sense
+  of the `Objective` and after a new `Function` of it, both with
+  `intReoptimize` 1 and with 2 (`BXCfg-reopt2.txt`), against a solve from
+  scratch
+- `BranchAndXSolver::KeptTreeRepair`, which `get_kept_tree_repair()` gives,
+  has all the counters of the repair of the incremental branch-and-bound of
+  the scheme explorer (the events told and merged, the leaves closed, the
+  bounds corrected and lost, the infeasible leaves reopened, the feasible
+  values dropped, whether the incumbent survived and whether the first one is
+  the value of a leaf), and also the events told by class (restrictions,
+  enlargements, changes of the objective, changes making the bounds unknown),
+  those with no test of the leaves or no correction of the bounds, the
+  `Modification` that no rule refined, the evaluations of the seeds apart
+  from those of the new nodes, the nodes of the last search from the root and
+  the time of the repair alone; `test` checks on every re-solve of the kept
+  tree that each leaf is a seed or closed and that the bounds lost are at
+  most the leaves
+
 - `BranchAndXSolver::set_log()` gives the log stream also to the inner
   `Solver` it creates on its `Block` out of the `BlockSolverConfig`, so
   that what a relaxation writes (say, the `PPHSTAT` lines of
@@ -146,7 +164,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- PBeFS at the commit `f2c68a0` (`BXS_PBEFS_COMMIT`), with ADS at `832fea8`
+- the re-solves of a kept tree, by the own serial exploration
+  (`intReoptimize`) and by the scheme explorer (`intBnXIncremental`), keep
+  the incumbent of the last `compute()` when the changes since leave it
+  feasible, with its value computed again if they have changed the
+  `Objective`: when none may shrink the region, or when it is still
+  feasible after each one that may, a change of a `RowConstraint` or one
+  making a `Variable` integer being checked by the values of the `Variable`
+  and any other by the `is_feasible()` of its `Block`. Before, the own
+  exploration dropped it at every re-solve, and the scheme explorer after
+  any restriction but those of a `RowConstraint` or of the integrality;
+  `FrontierCounts::incumbent` says whether the own exploration has kept it,
+  and `test_kept_incumbent` checks both after a restriction that leaves the
+  optimum in the region (with no bound lost) and after an enlargement
+
+- the restart of a re-solve of the tree kept by the scheme explorer
+  compares the seeds with all the nodes evaluated by the last search from
+  the root, those that the eager protocol evaluates as it generates them
+  included, which `KeptTreeRepair::root` gives; it counted only the nodes
+  branched or extracted, about half of them on a binary tree, hence it
+  restarted whenever every leaf was a seed; it also restarts when the
+  repair has lost the bound of every leaf, as evaluating each leaf again
+  costs more than the search from the root, which keeps the incumbent
+
+- the active lock on the queue of the `Modification` is taken by the
+  `FlagLock` of SMS++, which does the same, rather than by a private copy of
+  it (`ModLock`)
+
+- PBeFS at the commit `3bd3123` (`BXS_PBEFS_COMMIT`), with ADS at `832fea8`
 
 - breaking: the parameters of the parallel branch-and-bound schemes are
   named after the Solver: `strBnXScheme`, `intBnXSpawnDepth`,
@@ -221,6 +266,198 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `kLowPrecision`)
 
 ### Fixed
+
+- `BranchAndXSolver::add_Modification()` passes on to the inner Solver, but
+  does not keep, the `Modification` that come while `compute()` runs, which
+  are those of the inner Solver themselves: a relaxation whose branching
+  acts on the `Block` by its `Modification` (say, the fixings of
+  `LagrangianDualRelaxationSolver` with `intApplyStrategy` 1) made the next
+  `compute()` read a change of the data of the `Variable`, which discarded
+  the tree kept by `intReoptimize` and by `intBnXIncremental` at every
+  re-solve and solved again a problem that had not changed. A
+  `Modification` that comes between two `compute()` is kept as before. The
+  unit test checks it with `InnerBSCfg-fixing.txt`
+- `set_Block()`, and the change of the `BlockSolverConfig` of the inner
+  `Solver`, delete the `Solver` of the `BlockSolverConfig` just made when
+  its `ComputeConfig` or its `set_Block()` throws, which was leaked
+
+- the sense of the `Objective` of the `Block` is read once, under a read
+  lock unless the identity of the `BranchAndXSolver` owns the `Block`
+  already, by `set_Block()` and at the start of `compute()`
+  (`read_sense()`), and the rest of the solve, `get_lb()`, `get_ub()` and
+  `has_var_solution()` read it from there, where `compute()` read it from
+  the `Block` with no lock
+
+- the `ColVariable` out of the `Block` that `compute( changedvars )`
+  compares (`outside_changed()`) are read also out of a new `Function`
+  of an `FRowConstraint` or of an `FRealObjective`, whose `Modification`
+  says only that the coefficients have changed, and again
+  after the `Modification` have been inhibited
+  (`inhibit_Modification()`), which may have lost some; the list is kept
+  up to date by the `Modification` that add `Variable` (`note_outside()`),
+  in a time linear in what they add, the `Block` being read again only
+  after a removal or a change of everything, under a read lock unless the
+  identity of the `BranchAndXSolver` owns it
+  (`test_changed_vars_new_function`)
+
+- the branch-and-bound of the schemes with `intBnXIncremental` reads the
+  bounds of the nodes of the kept tree out of the `OneVarConstraint` of the
+  `Block` and of its sub-`Block` that are not excluded
+  (`set_excluded_blocks()`): those of an excluded sub-`Block`, which the
+  relaxations ignore, made the box of a node narrower than the region its
+  bound is of, so that a restriction of the bounds of a `ColVariable` could
+  leave the incumbent of a node whose solution it cuts off, and a change of
+  the coefficients of a `LinearFunction` of the `Objective` could move the
+  bound of a node beyond its optimal value. The unit test checks it with
+  `InnerBSCfg-ignoring.txt` (`test_excluded_bounds`)
+
+- a set given to `set_excluded_blocks()` or `set_excluded_objectives()`
+  other than the one `BranchAndXSolver` has counts as a change of
+  everything: the next `compute()` solves from scratch, dropping the tree
+  kept, the certificates of its nodes and the frontier of a solve stopped
+  by a budget, while with no `Modification` since the last solve it gave
+  the answer of the problem with the old set (`test_exclusions_after_solve`)
+
+- `compute( changedvars )` reads the `ColVariable` that the `Constraint`
+  and the `Objective` of the `Block` have but that are not of the `Block`,
+  which the relaxations take as constants, and with `changedvars == true`
+  solves from scratch if the value of one of them has changed since the
+  last `compute()` (`outside_changed()`): `changedvars` was ignored, and
+  with no `Modification` since the last solve the old answer was given, or
+  the frontier of a solve stopped by a budget resumed, or the tree kept
+  re-solved with the old bounds. With no such `ColVariable`, the common
+  case, nothing changes, the reoptimization included
+  (`test_changed_vars`)
+
+- the excluded `Block` given to the inner Solver of a copy of the `Block`
+  of a parallel exploration are found by descending the sub-`Block` of the
+  `Block` (`excluded_in()`), and so are the `Block` of the problem whose
+  `ColVariable` are not relevant `Variable` of `compute()`: climbing the
+  fathers, a sub-`Block` that a `Solver` holds for a time under a `Block`
+  of its own, as `LagrangianDualSolver` does with its components, was taken
+  as out of the tree, its exclusion lost in the copies
+  (`test_lent_sub_Block`)
+
+- `BranchAndXSolver` passes the sets of `set_excluded_blocks()` and
+  `set_excluded_objectives()` on to its inner Solver, those created later
+  and those of the copies of the `Block` of a parallel exploration
+  included, each `Block` of a set being there the one in the same position
+  of the tree (`pass_exclusions()`): the base `Solver` kept them, and the
+  relaxations solved the excluded parts too. The unit test checks it with
+  `InnerBSCfg-exclusions.txt`
+
+- `BranchAndXSolver` drops the certificate of the bound of a node of the
+  retained tree when the node is evaluated with `intReoptimize` < 2 and at
+  each change under which it is not shifted (all of them with
+  `intReoptimize` < 2, and those of an infeasible node that stays fenced):
+  a certificate given under older data was kept, and once `intReoptimize`
+  went back to 2 (or the infeasible node went back to the frontier)
+  `shifted_bound()` shifted it as if it referred to the data of the last
+  solve, which could fence a node with a wrong bound; `batch-reopt-switch`
+  of the suite `BinaryKnapsackBlock` checks it
+
+- `BranchAndXSolver::set_id()` lends the identity of the
+  `BranchAndXSolver` to the relaxation and heuristic `Solver` that it drives
+  on its `Block` (by `Solver::lend_id()`), and those created later get it at
+  their creation and give it back when detached: with an identity lent, a
+  `Block` owned by its entity was found locked by someone else by those
+  `Solver` that lock it, e.g., `BoxSolver`; the case "parallel solve,
+  identity lent" of the unit test checks it. With an identity lent, the
+  relaxation and heuristic `Solver` of a node are computed one at a time
+  also with `intThreadForDifferentSolvers` > 1, since their `lock()` of the
+  `Block`, owned by the lender, changes nothing and concurrently they would
+  write it at once; the case "parallel relaxations, identity lent" checks
+  that no two of them are in `compute()` together
+
+- `add_Modification()` forwards nothing to the inner `Solver` while the
+  `Modification` of the `BranchAndXSolver` are inhibited
+  (`inhibit_Modification()`), as `Solver::add_Modification()` then
+  discards it: a `Solver` that drives it, say `LagrangianDualSolver` with
+  its `UpdateSolver`, does not count those changes, while the inner
+  `Solver` saw them
+
+- The checkpoint file is written and read under the `NcLock` of SMS++,
+  since other threads (say, those of the `Solver` of the nodes) may read
+  or write netCDF at the same time
+
+- `copy_of_Block()` gives the copy of the `Block` of a parallel
+  exploration the weights of its sub-`Block` once its abstract `Variable`
+  are generated, and not before: some sub-`Block` may only appear then, and
+  the copy of a `Block` with weights on them was refused;
+  `test_parallel_generated_weighted_copy` checks it with a `Block` whose
+  sub-`Block` are made by `generate_abstract_variables()`
+
+- `copy_of_Block()` makes the copies of the `Block` of a parallel
+  exploration with the `Block` `read_lock()`-ed with the identity of the
+  `BranchAndXSolver` (unless it owns it already), and throws
+  `std::runtime_error` if it cannot: `get_R3_Block()`, or the mirror, read
+  the `Block` with no lock, while another `Solver` could write it;
+  `test_parallel_copy_locked_Block` checks a `Block` owned by the entity
+  whose identity is lent and one owned by another entity
+
+- The workers of the parallel exploration of the tree read the solution of
+  a relaxation or of a heuristic that improves the incumbent
+  (`get_true_solution()`, or `get_var_solution()` and `get_Solution()` of
+  the `Block`) before they take the mutex of the incumbent, under which they
+  only swap it, while they read it under the mutex, taking the lock of the
+  `Block` of the Solver while holding it and making every other worker that
+  had found a better solution wait for the whole read; the incumbent is
+  also left as it was when reading the solution of a heuristic throws,
+  while its bound was already changed and the old solution deleted, which
+  left a dangling pointer
+
+- with `intBnXIncremental`, the bounds of the leaves of the kept tree move,
+  after a change of the `Objective` of a sub-`Block` by a constant or of the
+  coefficients of its `LinearFunction`, by the change times the weight of
+  that `Objective` within the `Block` (`Block::get_objective_weight()`), and
+  not by the change alone: with a weight above 1 a change that made the
+  objective better left bounds that were no longer valid, and with a weight
+  of 0 one that made it worse raised them; an `Objective` that every
+  `RelaxationSolver` ignores (`Solver::set_excluded_objectives()` or
+  `set_excluded_blocks()`) changes nothing, one that only some of them
+  ignore forgets the bounds unless the change cannot make the objective
+  better, and the value of the incumbent computed again out of the
+  `Objective` counts each of them the same way;
+  `test_incremental_weighted_objective` checks it with weights 2, 0.5 and 0
+
+- the copy of the `Block` that a worker of the parallel exploration gets
+  from `get_R3_Block()` is given the weights of the `Objective` and the
+  constraints weights of all the sub-`Block`, at any depth, as the mirror
+  of a `Block` that gives no copy has them, and not only those of the
+  root: `get_R3_Block()` does not carry them, and the workers solved a
+  problem in which every sub-`Block` counted once; a copy whose sub-`Block`
+  are not those of the `Block` where a weight is not 1 is refused, and
+  `test_parallel_weighted_copy` checks that a parallel solve gives the
+  value of the sequential one
+
+- The `Solution` of an inner `Solver` gives the lock of its `Block` back
+  also when writing the solution throws, no longer gives back the lock of
+  an owner that owns the `Block` already, and throws `std::runtime_error`
+  when it cannot be locked (by the `BlockLock` of SMS++); the `Block` is
+  locked with the identity of the `Solver` [see `Solver::id()`], i.e., the
+  one lent to it, if any, and `test_heuristic_locked_Block` checks a
+  heuristic whose `Block` another entity of the same thread owns
+
+- the `:Solver`s of a node run concurrently by
+  `intThreadForDifferentSolvers`, and the workers of the parallel
+  depth-first search, run on the threads that the process can create, the
+  calling one included, when it cannot create all of those asked for
+  (`std::system_error`); before, the process ended in `std::terminate()`
+
+- the active lock on the queue of the `Modification` that
+  `process_outstanding_Modification()` takes is given back also when the
+  copy of the queue under it throws (say, the `std::bad_alloc` of a
+  `push_back()`), by a scoped lock, while it was left held and every later
+  `add_Modification()` spun forever
+
+- the parallel exploration copies as a mirror [see `AbstractBlock::mirror()`]
+  also a `Block` whose `get_R3_Block()` throws `std::invalid_argument`, as
+  the default `Block::get_R3_Block()` does for a `Block` with sub-`Block`
+  and no base (e.g., a `StochasticBlock`, or an `AbstractBlock` with
+  sub-`Block`), where before it threw without trying the mirror; any other
+  exception of `get_R3_Block()` is still thrown; when the mirror misses
+  something the message says both why there is no R3 copy and all that
+  the mirror misses
 
 - `BranchAndXSolver` keeps in view the `get_*_par()` by name, which those by
   index it redefines hid when it is the static type of the call
