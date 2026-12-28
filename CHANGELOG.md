@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `BranchAndXSolver::get_incumbent_sources()`, the true solutions that the
+  `RelaxationSolver` have given in the last `compute()` and those of them
+  that have become the incumbent, by source (the solution of the
+  relaxation, its rounding, a heuristic such as the feasibility pump of
+  `MILPRelaxationSolver`) [see
+  `RelaxationSolver::get_true_solution_source()`]
 - the unit test re-solves the kept tree also after a change of the sense
   of the `Objective` and after a new `Function` of it, both with
   `intReoptimize` 1 and with 2 (`BXCfg-reopt2.txt`), against a solve from
