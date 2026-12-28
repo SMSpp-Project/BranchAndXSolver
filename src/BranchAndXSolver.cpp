@@ -30,6 +30,7 @@
 /*------------------------------ INCLUDES ----------------------------------*/
 /*--------------------------------------------------------------------------*/
 
+#include <algorithm>
 #include <chrono>
 #include <iostream>
 #include <cmath>
@@ -642,6 +643,279 @@ static void take_certificate( std::vector< BoundCertificate * > * certs ,
  }
 
 /*--------------------------------------------------------------------------*/
+/// the values of the ColVariable of a Block and of the Blocks in it, in the
+/// order in which they come, which is the same in a copy of the Block
+
+static void read_point( Block * b , std::vector< double > & x )
+{
+ b->for_each_variable_group( [ & ]( const BaseGroup & g ) {
+  g.for_each_as< ColVariable >( [ & ]( ColVariable & v ) {
+   x.push_back( v.get_value() );
+   } );
+  } );
+ for( auto n : b->get_nested_Blocks() )
+  read_point( n , x );
+ }
+
+/// writes back in the Block b the values read by read_point(), from the
+/// i-th on
+
+static void write_point( Block * b , const std::vector< double > & x ,
+                         std::size_t & i )
+{
+ b->for_each_variable_group( [ & ]( const BaseGroup & g ) {
+  g.for_each_as< ColVariable >( [ & ]( ColVariable & v ) {
+   if( i < x.size() )
+    v.set_value( x[ i ] );
+   ++i;
+   } );
+  } );
+ for( auto n : b->get_nested_Blocks() )
+  write_point( n , x , i );
+ }
+
+/*--------------------------------------------------------------------------*/
+/// the feasible solutions kept besides the incumbent [see intMaxSol]
+/** At most cap() of them, sorted from the best to the worst in the sense of
+ * the Block, ties in the order of arrival; the incumbent stays out of it,
+ * in bestSolution. A solution is wanted only if it is within dblRAccSol and
+ * dblAAccSol of the incumbent and, when the pool is full, strictly better
+ * than the worst one kept, which wants() reads without locking out of an
+ * atomic threshold, so that the Solution is not even built otherwise;
+ * offer() checks again under its own mutex. Two solutions of the same value
+ * (up to a relative 1e-12) are told apart by writing both in a Block and
+ * reading its ColVariable, the values read being kept with the entry, and
+ * one equal to a solution kept (up to a relative 1e-9 in each ColVariable)
+ * is dropped. */
+
+class BXSolutionPool {
+
+ public:
+
+ /// a solution kept, of value \p value in the sense of the Block
+ struct Entry {
+  double value;                  ///< its value
+  std::unique_ptr< Solution > sol;  ///< the solution
+  std::vector< double > point;   ///< its ColVariable, if read [see same()]
+  bool evaluable = false;        ///< see BranchAndXSolver::f_incEvaluable
+  };
+
+ /// sets the capacity, the sense and the filters; the entries beyond the
+ /// capacity are dropped
+ void configure( std::size_t cap , bool minimizing , double rel ,
+                 double abs ) {
+  std::lock_guard< std::mutex > guard( f_mutex );
+  f_cap = cap;
+  f_min = minimizing;
+  f_rel = rel;
+  f_abs = abs;
+  if( v_entries.size() > f_cap )
+   v_entries.erase( v_entries.begin() + f_cap , v_entries.end() );
+  threshold();
+  }
+
+ /// whether a solution of value v, the incumbent being best, may enter
+ [[nodiscard]] bool wants( double v , double best ) const {
+  if( ( f_cap == 0 ) || ( ! std::isfinite( v ) ) || ( ! within( v , best ) ) )
+   return( false );
+  const double t = f_threshold.load( std::memory_order_relaxed );
+  return( f_min ? v < t : v > t );
+  }
+
+ /// offers the solution s of value v, the incumbent being best, slvr being
+ /// the Solver in whose Block it is compared with those of the same value
+ void offer( double v , std::unique_ptr< Solution > s , double best ,
+             Solver * slvr ) {
+  if( ( ! s ) || ! wants( v , best ) )
+   return;
+  std::lock_guard< std::mutex > guard( f_mutex );
+  // those beyond the incumbent now go
+  while( ( ! v_entries.empty() ) && ! within( v_entries.back().value ,
+                                              best ) )
+   v_entries.pop_back();
+  if( ( v_entries.size() >= f_cap ) &&
+      ! better( v , v_entries.back().value ) )
+   return;
+  std::vector< double > point;
+  auto it = v_entries.begin();
+  for( ; it != v_entries.end() ; ++it ) {
+   if( better( v , it->value ) )
+    break;
+   if( tie( v , it->value ) &&
+       same( *it , point , s.get() , slvr->get_Block() , slvr->id() ) )
+    return;
+   }
+  it = v_entries.insert( it , Entry{ v , std::move( s ) ,
+                                     std::move( point ) , false } );
+  if( v_entries.size() > f_cap )
+   v_entries.pop_back();
+  threshold();
+  }
+
+ /// puts in the solution s of value v without comparing it with the others
+ /// [see BranchAndXSolver::readRestart()]
+ void insert( double v , std::unique_ptr< Solution > s ) {
+  std::lock_guard< std::mutex > guard( f_mutex );
+  auto it = v_entries.begin();
+  while( ( it != v_entries.end() ) && ! better( v , it->value ) )
+   ++it;
+  v_entries.insert( it , Entry{ v , std::move( s ) , {} , false } );
+  if( v_entries.size() > f_cap )
+   v_entries.pop_back();
+  threshold();
+  }
+
+ /// the end of a solve whose incumbent of value best is bestSol, nullptr
+ /// if there is none: the pool is emptied without one; otherwise, those
+ /// worse than the cutoff and those not within dblRAccSol and dblAAccSol of
+ /// bound go (of best, if bound is not finite), and so do those equal to
+ /// the incumbent or to an entry before them, which are compared in the
+ /// Block b, locked by owner
+ void finalize( Solution * bestSol , double best , double bound ,
+                double cutoff , Block * b , const void * owner ) {
+  std::lock_guard< std::mutex > guard( f_mutex );
+  if( ( ! bestSol ) || ( ! std::isfinite( best ) ) ) {
+   v_entries.clear();
+   threshold();
+   return;
+   }
+  const double ref = std::isfinite( bound ) ? bound : best;
+  std::erase_if( v_entries , [ & ]( const Entry & e ) {
+   return( ( std::isfinite( cutoff ) && better( cutoff , e.value ) ) ||
+           ! within( e.value , ref ) );
+   } );
+  // the copies of the incumbent, which offer() cannot see, and those of
+  // another entry that offer() could not compare go
+  std::vector< double > point;
+  std::erase_if( v_entries , [ & ]( Entry & e ) {
+   return( tie( best , e.value ) && same( e , point , bestSol , b , owner ) );
+   } );
+  for( std::size_t i = 0 ; i < v_entries.size() ; ++i )
+   for( std::size_t j = i + 1 ; ( j < v_entries.size() ) &&
+          tie( v_entries[ i ].value , v_entries[ j ].value ) ; )
+    if( same( v_entries[ j ] , v_entries[ i ].point ,
+              v_entries[ i ].sol.get() , b , owner ) )
+     v_entries.erase( v_entries.begin() + j );
+    else
+     ++j;
+  threshold();
+  }
+
+ /// keeps the entries for which f( entry ) gives a value other than NaN,
+ /// with that value, sorted again
+ template< class F >
+ void revalue( F f ) {
+  std::lock_guard< std::mutex > guard( f_mutex );
+  for( auto & e : v_entries )
+   e.value = f( e );
+  std::erase_if( v_entries , []( const Entry & e ) {
+   return( std::isnan( e.value ) );
+   } );
+  std::stable_sort( v_entries.begin() , v_entries.end() ,
+                    [ this ]( const Entry & a , const Entry & b ) {
+                     return( better( a.value , b.value ) );
+                     } );
+  threshold();
+  }
+
+ /// drops all the entries
+ void clear( void ) {
+  std::lock_guard< std::mutex > guard( f_mutex );
+  v_entries.clear();
+  threshold();
+  }
+
+ /// the entries, to be read when nobody offers
+ [[nodiscard]] std::vector< Entry > & entries( void ) { return( v_entries ); }
+
+ [[nodiscard]] std::size_t size( void ) const { return( v_entries.size() ); }
+
+ private:
+
+ /// whether v is better than w in the sense of the Block
+ [[nodiscard]] bool better( double v , double w ) const {
+  return( f_min ? v < w : v > w );
+  }
+
+ /// whether v and w are the same value, up to a relative 1e-12
+ [[nodiscard]] static bool tie( double v , double w ) {
+  return( std::abs( v - w ) <=
+          1e-12 * std::max( { 1.0 , std::abs( v ) , std::abs( w ) } ) );
+  }
+
+ /// whether v is within dblRAccSol and dblAAccSol of ref, i.e., for a
+ /// minimization, v - ref <= dblAAccSol and v - ref <= dblRAccSol
+ /// max{ |v| , |ref| , 1 } [see Solver::dblRAccSol]
+ [[nodiscard]] bool within( double v , double ref ) const {
+  if( ! std::isfinite( ref ) )
+   return( true );
+  const double gap = f_min ? v - ref : ref - v;
+  if( gap <= 0 )
+   return( true );
+  if( gap > f_abs )
+   return( false );
+  return( gap <= f_rel * std::max( { 1.0 , std::abs( v ) ,
+                                     std::abs( ref ) } ) );
+  }
+
+ /// whether the entry e and the solution s are the same point, written in
+ /// turn in the Block b, locked by owner, whose ColVariable are then
+ /// written back as they were; the points read are kept in e and in x
+ bool same( Entry & e , std::vector< double > & x , Solution * s ,
+            Block * b , const void * owner ) {
+  BlockLock lck( b , owner );
+  if( ! lck )
+   return( false );
+  std::vector< double > saved;
+  read_point( b , saved );
+  if( x.empty() ) {
+   s->write( b );
+   read_point( b , x );
+   }
+  if( e.point.empty() ) {
+   e.sol->write( b );
+   read_point( b , e.point );
+   }
+  std::size_t i = 0;
+  write_point( b , saved , i );
+  lck.unlock();
+  if( x.size() != e.point.size() )
+   return( false );
+  for( std::size_t j = 0 ; j < x.size() ; ++j )
+   if( std::abs( x[ j ] - e.point[ j ] ) >
+       1e-9 * std::max( { 1.0 , std::abs( x[ j ] ) ,
+                          std::abs( e.point[ j ] ) } ) )
+    return( false );
+  return( true );
+  }
+
+ /// the value that a solution has to be strictly better than to enter
+ void threshold( void ) {
+  const double inf = f_min ? Inf< double >() : - Inf< double >();
+  f_threshold.store( ( f_cap > 0 ) && ( v_entries.size() >= f_cap )
+                     ? v_entries.back().value : inf ,
+                     std::memory_order_relaxed );
+  }
+
+ std::size_t f_cap = 0;              ///< intMaxSol - 1
+ bool f_min = true;                  ///< the Block is minimized
+ double f_rel = Inf< double >();     ///< dblRAccSol
+ double f_abs = Inf< double >();     ///< dblAAccSol
+ std::vector< Entry > v_entries;     ///< from the best to the worst
+ std::atomic< double > f_threshold{ Inf< double >() };  ///< see wants()
+ std::mutex f_mutex;                 ///< of v_entries
+
+ };  // end( class( BXSolutionPool ) )
+
+/// the pool of the BranchAndXSolver, nullptr if it keeps no other solution
+/// than the incumbent [see intMaxSol]
+
+static BXSolutionPool * pool_of( const std::shared_ptr< void > & p )
+{
+ return( static_cast< BXSolutionPool * >( p.get() ) );
+ }
+
+/*--------------------------------------------------------------------------*/
 /// compute the relaxations at the current node
 /** Computes every RelaxationSolver at the current node, updating the node
  * relaxation bound, the branching solver, and, when a true solution improves
@@ -671,6 +945,7 @@ static int computeRelaxations(
                                Solver * > > * f_RelaxationSolvers ,
                   Node * currentNode , const bool minimizing ,
                   double & bestBound , Solution * & bestSol ,
+                  BXSolutionPool * pool ,
                   std::atomic< double > * incumbentCell ,
                   const Deadline deadline ,
                   bool & toPrune , RelaxationSolver * & branchSolver ,
@@ -694,6 +969,67 @@ static int computeRelaxations(
  for( auto & pr : *f_RelaxationSolvers )
   pr.second->set_par( minimizing ? Solver::dblUpCutOff : Solver::dblLwCutOff ,
                       incumbent );
+
+ // the source of the true solution that rs has now, counted [see
+ // get_incumbent_sources()]
+ const auto count = [ & ]( RelaxationSolver * rs ) -> int {
+  int source = sources ? rs->get_true_solution_source()
+                       : RelaxationSolver::eNoTrueSolution;
+  if( ( source <= RelaxationSolver::eNoTrueSolution ) ||
+      ( source >= RelaxationSolver::eNumTrueSolutionSources ) )
+   source = RelaxationSolver::eNoTrueSolution;
+  else
+   sources[ source ].fetch_add( 1 , std::memory_order_relaxed );
+  return( source );
+  };
+
+ // the true solution of value primal that rs has now: it becomes the
+ // incumbent if it improves it, the old one going to the pool, if any, and
+ // otherwise it goes to the pool, if it wants it; false if it cannot be read
+ const auto take = [ & ]( RelaxationSolver * rs , Solver * s ,
+			  double primal , int source ) -> bool {
+  if( improves( primal , incumbentCell->load() , minimizing ) ) {
+   // the solution is read before incumbentMutex is taken, since reading it
+   // locks the Block of the Solver: under the mutex only the incumbent is
+   // swapped, and a candidate that another worker has bettered meanwhile
+   // is thrown away, or offered to the pool
+   std::unique_ptr< Solution > candidate( rs->get_true_solution() );
+   if( ! candidate )
+    return( false );
+   std::unique_ptr< Solution > old;
+   double oldValue = 0;
+   {
+    std::unique_lock< std::mutex > guard;
+    if( incumbentMutex )
+     guard = std::unique_lock< std::mutex >( *incumbentMutex );
+    if( improves( primal , incumbentCell->load() , minimizing ) ) {
+     old.reset( bestSol );
+     oldValue = bestBound;
+     bestSol = candidate.release();
+     bestBound = primal;
+     incumbentCell->store( primal );
+     if( source != RelaxationSolver::eNoTrueSolution )
+      sources[ RelaxationSolver::eNumTrueSolutionSources + source ].
+	fetch_add( 1 , std::memory_order_relaxed );
+     }
+    }
+   if( pool ) {
+    if( old && std::isfinite( oldValue ) )
+     pool->offer( oldValue , std::move( old ) , incumbentCell->load() , s );
+    pool->offer( primal , std::move( candidate ) , incumbentCell->load() ,
+		 s );
+    }
+   return( true );
+   }
+  if( pool && pool->wants( primal , incumbentCell->load() ) ) {
+   std::unique_ptr< Solution > candidate( rs->get_true_solution() );
+   if( ! candidate )
+    return( false );
+   pool->offer( primal , std::move( candidate ) , incumbentCell->load() ,
+		s );
+   }
+  return( true );
+  };
 
  // Use the same validation and reduction for serial and parallel execution.
  // Never publish a solution until its certificate has been checked and the
@@ -737,47 +1073,28 @@ static int computeRelaxations(
   if( has_solution ) {
    if( ! std::isfinite( primal ) )
     return( Solver::kError );
-   const long double tolerance = std::max(
-     static_cast< long double >( std::isfinite( absAcc ) ? absAcc : 0.0 ) ,
-     static_cast< long double >( relAcc ) *
-       std::max( 1.0L , std::abs( static_cast< long double >( primal ) ) ) );
-   if( minimizing ? static_cast< long double >( bound ) > primal + tolerance
-		  : static_cast< long double >( bound ) < primal - tolerance )
+   // a bound beyond the value of a true solution, up to the tolerances
+   const auto inconsistent = [ & ]( double v ) {
+    const long double tolerance = std::max(
+      static_cast< long double >( std::isfinite( absAcc ) ? absAcc : 0.0 ) ,
+      static_cast< long double >( relAcc ) *
+	std::max( 1.0L , std::abs( static_cast< long double >( v ) ) ) );
+    return( minimizing ? static_cast< long double >( bound ) > v + tolerance
+		       : static_cast< long double >( bound ) < v - tolerance );
+    };
+   if( inconsistent( primal ) )
     return( Solver::kError );
 
-   // the source of the solution [see get_incumbent_sources()]
-   int source = sources ? rs->get_true_solution_source()
-                        : RelaxationSolver::eNoTrueSolution;
-   if( ( source <= RelaxationSolver::eNoTrueSolution ) ||
-       ( source >= RelaxationSolver::eNumTrueSolutionSources ) )
-    source = RelaxationSolver::eNoTrueSolution;
-   else
-    sources[ source ].fetch_add( 1 , std::memory_order_relaxed );
-
-   if( improves( primal , incumbentCell->load() , minimizing ) ) {
-    // the solution is read before incumbentMutex is taken, since reading it
-    // locks the Block of the Solver: under the mutex only the incumbent is
-    // swapped, and a candidate that another worker has bettered meanwhile
-    // is thrown away
-    std::unique_ptr< Solution > candidate( rs->get_true_solution() );
-    if( ! candidate )
-     return( Solver::kError );
-    std::unique_ptr< Solution > old;
-    {
-     std::unique_lock< std::mutex > guard;
-     if( incumbentMutex )
-      guard = std::unique_lock< std::mutex >( *incumbentMutex );
-     if( improves( primal , incumbentCell->load() , minimizing ) ) {
-      old.reset( bestSol );
-      bestSol = candidate.release();
-      bestBound = primal;
-      incumbentCell->store( primal );
-      if( source != RelaxationSolver::eNoTrueSolution )
-       sources[ RelaxationSolver::eNumTrueSolutionSources + source ].
-	 fetch_add( 1 , std::memory_order_relaxed );
-      }
+   if( ! take( rs , s , primal , count( rs ) ) )
+    return( Solver::kError );
+   // the further true solutions, which only a pool keeps [see intMaxSol]
+   if( pool )
+    while( rs->new_true_var_solution() ) {
+     const double v = minimizing ? rs->get_true_ub() : rs->get_true_lb();
+     if( ( ! std::isfinite( v ) ) || inconsistent( v ) ||
+         ! take( rs , s , v , count( rs ) ) )
+      break;
      }
-    }
    }
 
   const bool better = minimizing ? bound > currentNode->get_bound()
@@ -858,6 +1175,55 @@ static int computeRelaxations(
  }
 
 /*--------------------------------------------------------------------------*/
+/// the solutions of the heuristic s, which has just been computed
+/** The solution of s, if feasible, becomes the incumbent bestBound /
+ * bestSol if it improves it, the old one going to the pool, if any, and
+ * otherwise goes to the pool, if it wants it; with a pool, so do the
+ * further solutions of s [see Solver::new_var_solution()]. The solution is
+ * read out of \p incumbentMutex, as in computeRelaxations(). */
+
+static void take_heuristic( Solver * s , bool minimizing ,
+                            double & bestBound , Solution * & bestSol ,
+                            BXSolutionPool * pool ,
+                            std::atomic< double > * incumbentCell ,
+                            std::mutex * incumbentMutex )
+{
+ if( ! s->has_var_solution() )
+  return;
+ do {
+  const double v = minimizing ? s->get_ub() : s->get_lb();
+  if( ! s->is_var_feasible() )
+   continue;
+  if( improves( v , incumbentCell->load() , minimizing ) ) {
+   std::unique_ptr< Solution > candidate( solution_of( s ) );
+   std::unique_ptr< Solution > old;
+   double oldValue = 0;
+   {
+    std::unique_lock< std::mutex > guard;
+    if( incumbentMutex )
+     guard = std::unique_lock< std::mutex >( *incumbentMutex );
+    if( improves( v , incumbentCell->load() , minimizing ) ) {
+     old.reset( bestSol );
+     oldValue = bestBound;
+     bestSol = candidate.release();
+     bestBound = v;
+     incumbentCell->store( v );
+     }
+    }
+   if( pool ) {
+    if( old && std::isfinite( oldValue ) )
+     pool->offer( oldValue , std::move( old ) , incumbentCell->load() , s );
+    pool->offer( v , std::move( candidate ) , incumbentCell->load() , s );
+    }
+   }
+  else
+   if( pool && pool->wants( v , incumbentCell->load() ) )
+    pool->offer( v , std::unique_ptr< Solution >( solution_of( s ) ) ,
+                 incumbentCell->load() , s );
+  } while( pool && s->new_var_solution() );
+ }
+
+/*--------------------------------------------------------------------------*/
 /// compute the heuristics at the current node
 /** Computes every heuristic ChangeSolver at the current node, updating the
  * incumbent bestBound / bestSol when improved; sets \p toPrune when the
@@ -870,6 +1236,7 @@ static int computeHeuristic(
                                Solver * > > * f_HeuristicSolvers ,
                   Node * currentNode , const bool minimizing ,
                   double & bestBound , Solution * & bestSol ,
+                  BXSolutionPool * pool ,
                   std::atomic< double > * incumbentCell ,
                   const Deadline deadline , bool & toPrune ,
                   int nThreads = 1 , std::mutex * incumbentMutex = nullptr )
@@ -892,15 +1259,8 @@ static int computeHeuristic(
    auto & [ hs , s ] = (*f_HeuristicSolvers)[ i ];
    if( zs[ i ] != ThinComputeInterface::kOK )
     return( zs[ i ] );
-   double primal_bound = minimizing ? s->get_ub() : s->get_lb();
-   if( s->has_var_solution() && s->is_var_feasible() &&
-       improves( primal_bound , incumbentCell->load() , minimizing ) ) {
-    std::unique_ptr< Solution > candidate( solution_of( s ) );
-    bestBound = primal_bound;
-    incumbentCell->store( bestBound );
-    delete bestSol;
-    bestSol = candidate.release();
-    }
+   take_heuristic( s , minimizing , bestBound , bestSol , pool ,
+                   incumbentCell , nullptr );
    }
   return( Solver::kOK );
   }
@@ -918,25 +1278,8 @@ static int computeHeuristic(
   if( z != ThinComputeInterface::kOK )
    return( z );
 
-  // see if the primal bound improves
-  double primal_bound = minimizing ? s->get_ub() : s->get_lb();
-  if( s->has_var_solution() && s->is_var_feasible() &&
-      improves( primal_bound , incumbentCell->load() , minimizing ) ) {
-   // read out of incumbentMutex, as in computeRelaxations()
-   std::unique_ptr< Solution > candidate( solution_of( s ) );
-   std::unique_ptr< Solution > old;
-   {
-    std::unique_lock< std::mutex > guard;
-    if( incumbentMutex )
-     guard = std::unique_lock< std::mutex >( *incumbentMutex );
-    if( improves( primal_bound , incumbentCell->load() , minimizing ) ) {
-     old.reset( bestSol );
-     bestSol = candidate.release();
-     bestBound = primal_bound;
-     incumbentCell->store( bestBound );
-     }
-    }
-   }
+  take_heuristic( s , minimizing , bestBound , bestSol , pool ,
+                  incumbentCell , incumbentMutex );
   }
  return( Solver::kOK );
  }
@@ -1028,6 +1371,7 @@ static int initializeRoot(
                                Solver * > > * f_HeuristicSolvers ,
                   Node * rootNode , const bool minimizing ,
                   double & bestBound , Solution * & bestSol ,
+                  BXSolutionPool * pool ,
                   std::atomic< double > * incumbentCell ,
                   const Deadline deadline ,
                   RelaxationSolver * & branchSolver ,
@@ -1039,14 +1383,15 @@ static int initializeRoot(
  rootNode->set_evaluated( true );
  bool toPrune = false;
  int res = computeRelaxations( f_RelaxationSolvers , rootNode , minimizing ,
-                               bestBound , bestSol , incumbentCell ,
+                               bestBound , bestSol , pool , incumbentCell ,
                                deadline , toPrune , branchSolver , relAcc ,
                                absAcc , 1 , &globalMutex , nullptr , iters ,
                                sources );
  if( toPrune || ( res != ThinComputeInterface::kOK ) )
   return( res );
  res = computeHeuristic( f_HeuristicSolvers , rootNode , minimizing ,
-                         bestBound , bestSol , incumbentCell , deadline ,
+                         bestBound , bestSol , pool , incumbentCell ,
+                         deadline ,
                          toPrune , 1 , &globalMutex );
  if( toPrune || ( res != ThinComputeInterface::kOK ) )
   return( res );
@@ -1078,6 +1423,7 @@ static int evaluateNode(
                   std::vector< std::pair< ChangeSolver * ,
                                Solver * > > * heuristic ,
                   bool minimizing , double & bestBound , Solution * & bestSol ,
+                  BXSolutionPool * pool ,
                   std::atomic< double > * incumbentCell ,
                   const Deadline deadline ,
                   bool & toPrune , RelaxationSolver * & branchSolver ,
@@ -1112,7 +1458,8 @@ static int evaluateNode(
  // evaluates its per-node solvers serially, otherwise nThreads > 1 runs them
  // in parallel
  int res = computeRelaxations( relaxation , node , minimizing , bestBound ,
-                               bestSol , incumbentCell , deadline , toPrune ,
+                               bestSol , pool , incumbentCell , deadline ,
+                               toPrune ,
                                branchSolver , relAcc ,
                                absAcc , nThreads , incumbentMutex , certs ,
                                iters , sources );
@@ -1120,7 +1467,7 @@ static int evaluateNode(
   return( timed( res ) );
 
  return( timed( computeHeuristic( heuristic , node , minimizing , bestBound ,
-                                  bestSol , incumbentCell , deadline ,
+                                  bestSol , pool , incumbentCell , deadline ,
                                   toPrune , nThreads , incumbentMutex ) ) );
  }
 
@@ -1583,6 +1930,9 @@ struct BXContext {
  /// the counts of the sources of the true solutions, nullptr if none [see
  /// BranchAndXSolver::get_incumbent_sources()]
  std::atomic< long > * sources = nullptr;
+ /// the solutions kept besides the incumbent, nullptr if none [see
+ /// intMaxSol]
+ BXSolutionPool * pool = nullptr;
 
  /// the sign that turns a value of the Block into one to minimize
  [[nodiscard]] double sign( void ) const { return( minimizing ? 1 : -1 ); }
@@ -1748,7 +2098,8 @@ class BXWorker {
   // against the incumbent of the worker [see cutoff()]
   const int res = evaluateNode( & tmp , f_solvers , f_c.relaxation[ f_i ] ,
                                 f_c.heuristic[ f_i ] , f_c.minimizing ,
-                                f_best , f_sol , & f_cell , f_c.deadline ,
+                                f_best , f_sol , f_c.pool , & f_cell ,
+                                f_c.deadline ,
                                 toPrune , bs , 1 , f_c.relTol , f_c.absTol ,
                                 f_c.globalMutex , nullptr , false , nullptr ,
                                 f_st ? & iters : nullptr , f_c.sources );
@@ -1761,6 +2112,12 @@ class BXWorker {
    n->solution.reset( f_sol );
    n->found = f_best;
    f_sol = nullptr;
+   // the node keeps its solution, and the pool a copy [see intMaxSol]
+   if( f_c.pool && f_c.pool->wants( f_best , f_c.incumbent.load() ) )
+    f_c.pool->offer( f_best , std::unique_ptr< Solution >(
+                                n->solution->clone() ) ,
+                     f_c.incumbent.load() ,
+                     f_c.relaxation[ f_i ]->front().second );
    }
   if( inconclusive( res ) ) {           // set aside, as if fenced
    {
@@ -2511,10 +2868,56 @@ double BranchAndXSolver::start_incumbent( void ) const
 /*---------------------- METHODS FOR READING RESULTS -----------------------*/
 /*--------------------------------------------------------------------------*/
 
+/// the value of the k-th solution of the pool p [see
+/// BranchAndXSolver::new_var_solution()], best if k < 0
+
+static double cursor_value( const std::shared_ptr< void > & p , long k ,
+                            double best )
+{
+ const auto pool = pool_of( p );
+ if( ( k < 0 ) || ( ! pool ) || ( std::size_t( k ) >= pool->size() ) )
+  return( best );
+ return( pool->entries()[ k ].value );
+ }
+
+/*--------------------------------------------------------------------------*/
+
+void BranchAndXSolver::get_var_solution( Configuration * solc )
+{
+ const auto pool = pool_of( f_pool );
+ if( ( f_solCursor >= 0 ) && pool &&
+     ( std::size_t( f_solCursor ) < pool->size() ) )
+  pool->entries()[ f_solCursor ].sol->write( f_Block );
+ else
+  if( bestSolution )
+   bestSolution->write( f_Block );
+ }
+
+/*--------------------------------------------------------------------------*/
+
+bool BranchAndXSolver::new_var_solution( void )
+{
+ const auto pool = pool_of( f_pool );
+ if( ( ! pool ) || ( ! has_var_solution() ) ||
+     ( std::size_t( f_solCursor + 1 ) >= pool->size() ) )
+  return( false );
+ ++f_solCursor;
+ return( true );
+ }
+
+/*--------------------------------------------------------------------------*/
+
+Solver::OFValue BranchAndXSolver::get_var_value( void )
+{
+ return( cursor_value( f_pool , f_solCursor , bestBound ) );
+ }
+
+/*--------------------------------------------------------------------------*/
+
 Solver::OFValue BranchAndXSolver::get_lb( void )
 {
- if( f_maximizing )
-  return( bestBound );                 // the incumbent is a lower bound
+ if( f_maximizing )                    // the incumbent is a lower bound
+  return( cursor_value( f_pool , f_solCursor , bestBound ) );
  // the whole tree explored, which a proof of infeasibility also requires,
  // proves the incumbent; otherwise the nodes left open bound it
  if( f_state == kInfeasible )
@@ -2526,8 +2929,8 @@ Solver::OFValue BranchAndXSolver::get_lb( void )
 
 Solver::OFValue BranchAndXSolver::get_ub( void )
 {
- if( ! f_maximizing )
-  return( bestBound );                 // the incumbent is an upper bound
+ if( ! f_maximizing )                  // the incumbent is an upper bound
+  return( cursor_value( f_pool , f_solCursor , bestBound ) );
  // the whole tree explored, which a proof of infeasibility also requires,
  // proves the incumbent; otherwise the nodes left open bound it
  if( f_state == kInfeasible )
@@ -2573,6 +2976,17 @@ int BranchAndXSolver::compute( bool changedvars )
  // outside_changed()]
  if( outside_changed( changedvars ) )
   changes = Modification::eModAll;
+ // the pool of the solutions besides the incumbent [see intMaxSol], read
+ // from the incumbent on
+ f_solCursor = -1;
+ if( maxSol > 1 ) {
+  if( ! f_pool )
+   f_pool = std::make_shared< BXSolutionPool >();
+  pool_of( f_pool )->configure( std::size_t( maxSol - 1 ) , ! f_maximizing ,
+                                rAccSol , aAccSol );
+  }
+ else
+  f_pool.reset();
  // from now on the Modification are those of the inner Solver, not kept
  // [see add_Modification()], also on errors and exceptions
  struct Computing {
@@ -2680,6 +3094,25 @@ int BranchAndXSolver::compute( bool changedvars )
        parallelDFS || astar )
     discardRetainedTree( astar && ( changes != Modification::eModAll ) );
 
+   // the pool goes with any change by eModAll and without reoptimization;
+   // otherwise each of its solutions stays if it survives the changes, as
+   // the incumbent does, with its value computed again [see survives()]
+   if( auto pool = pool_of( f_pool ) ) {
+    if( ( changes == Modification::eModAll ) || ( ! reoptimize ) )
+     pool->clear();
+    else
+     if( pool->size() ) {
+      std::vector< double > saved;
+      read_point( f_Block , saved );
+      pool->revalue( [ & ]( BXSolutionPool::Entry & e ) {
+       return( survives( v_changes , e.sol.get() , e.value , e.evaluable ,
+                         f_Block , f_RelaxationSolvers ) );
+       } );
+      std::size_t i = 0;
+      write_point( f_Block , saved , i );
+      }
+    }
+
    const double old = bestBound;
    bestBound = no_incumbent();
    // no incumbent yet [see no_incumbent() and
@@ -2740,6 +3173,28 @@ int BranchAndXSolver::compute( bool changedvars )
    else {
     f_state = kCutOff;
     f_open_bound = start_incumbent();
+    }
+   }
+
+  // the pool at the end of the solve [see BXSolutionPool::finalize()], and,
+  // for the next one, whether each solution can be valued again by the
+  // Objective of the Block [see f_incEvaluable]
+  if( auto pool = pool_of( f_pool ) ) {
+   pool->finalize( has_var_solution() ? bestSolution : nullptr , bestBound ,
+                   f_maximizing ? get_ub() : get_lb() , start_incumbent() ,
+                   f_Block , id() );
+   if( reoptimize && pool->size() ) {
+    std::vector< double > saved;
+    read_point( f_Block , saved );
+    for( auto & e : pool->entries() ) {
+     e.sol->write( f_Block );
+     const double v = objective_value( f_RelaxationSolvers , f_Block ,
+                                       f_Block );
+     e.evaluable = std::abs( v - e.value ) <=
+                   1e-9 * std::max( 1.0 , std::abs( e.value ) );
+     }
+    std::size_t i = 0;
+    write_point( f_Block , saved , i );
     }
    }
   }
@@ -3008,7 +3463,8 @@ int BranchAndXSolver::reseedFrontier( OpenList & open ,
   const auto evalStart = std::chrono::steady_clock::now();
   long iters = 0;
   res = computeRelaxations( &f_RelaxationSolvers , F , minimizing , bestBound ,
-			    bestSolution , f_incumbentCell , f_deadline ,
+			    bestSolution , pool_of( f_pool ) ,
+			    f_incumbentCell , f_deadline ,
 			    toPrune ,
 			    nodeBranchSolver , relTol , absTol ,
 			    maxThreadForSolvers , nullptr ,
@@ -3020,7 +3476,8 @@ int BranchAndXSolver::reseedFrontier( OpenList & open ,
    F->clear_certificates();
   if( ( res == Solver::kOK ) && ( ! toPrune ) )
    res = computeHeuristic( &f_HeuristicSolvers , F , minimizing , bestBound ,
-			   bestSolution , f_incumbentCell , f_deadline ,
+			   bestSolution , pool_of( f_pool ) ,
+			   f_incumbentCell , f_deadline ,
 			   toPrune ,
 			   maxThreadForSolvers );
   if( f_stats )  // the nodes of the frontier are not counted as jumps
@@ -3228,7 +3685,8 @@ int BranchAndXSolver::explore( OpenList & open , std::mutex & globalMutex ,
    long iters = 0;
    res = evaluateNode( currentNode , *solvers , &f_RelaxationSolvers ,
 		       &f_HeuristicSolvers , minimizing , bestBound ,
-		       bestSolution , f_incumbentCell , f_deadline ,
+		       bestSolution , pool_of( f_pool ) ,
+		       f_incumbentCell , f_deadline ,
 		       prunedHere ,
 		       branchSolver , maxThreadForSolvers , relTol , absTol ,
 		       globalMutex , nullptr , false ,
@@ -3344,7 +3802,7 @@ int BranchAndXSolver::explore( OpenList & open , std::mutex & globalMutex ,
     res =
       evaluateNode( new_node , *solvers , &f_RelaxationSolvers ,
 		    &f_HeuristicSolvers , minimizing , bestBound ,
-		    bestSolution ,
+		    bestSolution , pool_of( f_pool ) ,
 		    f_incumbentCell , f_deadline , toPrune , branchSolver ,
 		    maxThreadForSolvers , relTol , absTol , globalMutex ,
 		    nullptr , true , collect ? &certs : nullptr ,
@@ -3684,7 +4142,9 @@ int BranchAndXSolver::treeSolve( std::mutex & globalMutex , bool resume )
    long iters = 0;
    res =
      initializeRoot( &f_RelaxationSolvers , &f_HeuristicSolvers , rootNode ,
-		     minimizing , bestBound , bestSolution , f_incumbentCell ,
+		     minimizing , bestBound , bestSolution ,
+		     pool_of( f_pool ) ,
+		     f_incumbentCell ,
 		     f_deadline , branchSolver , globalMutex , relTol ,
 		     absTol , f_stats ? &iters : nullptr ,
 		     f_sources.data() );
@@ -3805,6 +4265,7 @@ int BranchAndXSolver::workerDFS( Node * currentNode ,
  long iters = 0;
  int res = evaluateNode( currentNode , solvers , &relaxation , &heuristic ,
 			 minimizing , bestBound , bestSolution ,
+			 pool_of( f_pool ) ,
 			 f_incumbentCell ,
 			 f_deadline , toPrune , branchSolver , 1 , relTol ,
 			 absTol ,
@@ -3968,6 +4429,7 @@ int BranchAndXSolver::ParallelDFSSolve( std::mutex & globalMutex , int K ,
   long iters = 0;
   res = initializeRoot( &f_RelaxationSolvers , &f_HeuristicSolvers ,
                         rootNode , minimizing , bestBound , bestSolution ,
+                        pool_of( f_pool ) ,
                         f_incumbentCell , f_deadline , branchSolver ,
                         globalMutex , relTol , absTol ,
                         f_stats ? &iters : nullptr , f_sources.data() );
@@ -4033,7 +4495,8 @@ int BranchAndXSolver::ParallelDFSSolve( std::mutex & globalMutex , int K ,
     long iters = 0;
     res = evaluateNode( new_node , solvers , &f_RelaxationSolvers ,
 			&f_HeuristicSolvers , minimizing , bestBound ,
-			bestSolution , f_incumbentCell , f_deadline , toPrune ,
+			bestSolution , pool_of( f_pool ) ,
+			f_incumbentCell , f_deadline , toPrune ,
 			nodeBranchSolver , 1 , relTol , absTol , globalMutex ,
 			nullptr , true , nullptr ,
 			f_stats ? &iters : nullptr , f_sources.data() );
@@ -4248,7 +4711,8 @@ int BranchAndXSolver::ParallelDFSSolve( std::mutex & globalMutex , int K ,
       long iters = 0;
       int RV = evaluateNode( node , wsolvers , &ws.relaxation ,
                              &ws.heuristic , minimizing , bestBound ,
-                             bestSolution , f_incumbentCell , f_deadline ,
+                             bestSolution , pool_of( f_pool ) ,
+                             f_incumbentCell , f_deadline ,
                              toPrune , nodeBranchSolver , 1 , relTol ,
                              absTol , incumbentMutex , &incumbentMutex ,
                              true , nullptr , st ? &iters : nullptr ,
@@ -4342,6 +4806,7 @@ int BranchAndXSolver::ParallelDFSSolve( std::mutex & globalMutex , int K ,
        long iters = 0;
        int RV = computeRelaxations( &ws.relaxation , new_node , minimizing ,
 				    bestBound , bestSolution ,
+				    pool_of( f_pool ) ,
 				    f_incumbentCell ,
 				    f_deadline , toPrune , nodeBranchSolver ,
 				    relTol , absTol , 1 , &incumbentMutex ,
@@ -4350,7 +4815,8 @@ int BranchAndXSolver::ParallelDFSSolve( std::mutex & globalMutex , int K ,
        if( RV == Solver::kOK && ! toPrune )
 	RV = computeHeuristic( &ws.heuristic , new_node , minimizing ,
 			       bestBound ,
-			       bestSolution , f_incumbentCell , f_deadline ,
+			       bestSolution , pool_of( f_pool ) ,
+			       f_incumbentCell , f_deadline ,
 			       toPrune , 1 , &incumbentMutex );
        if( st )
         st->evaluated( new_node , node , seconds_since( evalStart ) ,
@@ -4581,6 +5047,7 @@ int BranchAndXSolver::SchemeSolve( std::mutex & globalMutex , int K )
               globalMutex , f_deadline , * f_incumbentCell ,
               f_evaluated_nodes );
  c.sources = f_sources.data();
+ c.pool = pool_of( f_pool );
  for( auto & ws : v_workerSolvers ) {
   c.relaxation.push_back( & ws.relaxation );
   c.heuristic.push_back( & ws.heuristic );
@@ -4864,9 +5331,10 @@ void BranchAndXSolver::discardRetainedTree( bool keepScheme )
 // "type", "minimizing", "incumbent", "closed_bound", "unresolved_status"
 // and "NumNodes" of the file, the bounds of the nodes set aside unresolved
 // in the variable "Unresolved" (on the dimension "NumUnresolved", if any),
-// the Solution of the incumbent in the group "Solution" (if any), and the
-// k-th open node in the group "Node_k", with the attributes "bound" and
-// "depth" and the j-th Change of its path from the root in the group
+// the Solution of the incumbent in the group "Solution" (if any), the k-th
+// solution of the pool in the group "Pool_k", with the attribute "value",
+// and the k-th open node in the group "Node_k", with the attributes "bound"
+// and "depth" and the j-th Change of its path from the root in the group
 // "Change_j"
 
 static const char * const checkpoint_type = "BranchAndXSolverFrontier";
@@ -4893,6 +5361,13 @@ void BranchAndXSolver::writeCheckpoint( void )
   auto g = f.addGroup( "Solution" );
   bestSolution->serialize( g );
   }
+ if( auto pool = pool_of( f_pool ) )
+  for( std::size_t k = 0 ; k < pool->size() ; ++k ) {
+   const auto & e = pool->entries()[ k ];
+   auto g = f.addGroup( "Pool_" + std::to_string( k ) );
+   g.putAtt( "value" , netCDF::NcDouble() , e.value );
+   e.sol->serialize( g );
+   }
 
  std::vector< const Change * > path;
  for( std::size_t k = 0 ; k < f_resumeOpen.size() ; ++k ) {
@@ -4936,6 +5411,7 @@ void BranchAndXSolver::readRestart( void )
                   new ExploringNode( nullptr , nullptr , 0 ) , delete_tree );
  std::vector< ExploringNode * > open;
  std::unique_ptr< Solution > sol;
+ std::vector< std::pair< double , std::unique_ptr< Solution > > > pooled;
  std::vector< double > unresolved;
  double incumbent , closed;
  int status;
@@ -4966,6 +5442,19 @@ void BranchAndXSolver::readRestart( void )
    sol.reset( Solution::new_Solution( g ) );
    if( ! sol )
     throw( std::invalid_argument( "the Solution cannot be read" ) );
+   }
+  // the pool, if any, which an older file has not [see intMaxSol]
+  for( int k = 0 ; ; ++k ) {
+   auto g = f.getGroup( "Pool_" + std::to_string( k ) );
+   if( g.isNull() )
+    break;
+   double v;
+   g.getAtt( "value" ).getValues( & v );
+   std::unique_ptr< Solution > s( Solution::new_Solution( g ) );
+   if( ! s )
+    throw( std::invalid_argument( "the Solution of Pool_" +
+                                  std::to_string( k ) + " cannot be read" ) );
+   pooled.emplace_back( v , std::move( s ) );
    }
 
   root->set_evaluated( true );
@@ -5026,6 +5515,11 @@ void BranchAndXSolver::readRestart( void )
  bestBound = incumbent;
  delete bestSolution;
  bestSolution = sol.release();
+ if( auto pool = pool_of( f_pool ) ) {
+  pool->clear();
+  for( auto & [ v , s ] : pooled )
+   pool->insert( v , std::move( s ) );
+  }
  f_incumbentCell->store( std::isfinite( incumbent ) ? incumbent
                                                      : start_incumbent() );
  f_fenced_bound.store( closed , std::memory_order_relaxed );

@@ -3131,6 +3131,165 @@ void test_checkpoint( void )
  }
 
 /*--------------------------------------------------------------------------*/
+/// the values of the solutions of bnx, in the order of new_var_solution(),
+/// the first being the incumbent; each one is checked to be an integer
+/// point of the box with the value that get_var_value() and the bound on
+/// its side give, different from those before it and not better than them
+
+std::vector< double > read_pool( Solver * bnx , Instance & inst ,
+                                 const std::string & tag )
+{
+ std::vector< double > vals;
+ if( ! bnx->has_var_solution() )
+  return( vals );
+ auto x = inst.block->get_static_variable_v< ColVariable >( "x" );
+ std::vector< std::vector< double > > points;
+ do {
+  const std::string k = tag + ", solution " + std::to_string( vals.size() );
+  bnx->get_var_solution();
+  std::vector< double > xv;
+  bool in_box = true;
+  for( std::size_t i = 0 ; i < x->size() ; ++i ) {
+   const double xi = ( *x )[ i ].get_value();
+   xv.push_back( xi );
+   in_box &= ( std::abs( xi - std::round( xi ) ) <= 1e-9 ) &&
+             ( xi >= inst.data[ i ].l ) && ( xi <= inst.data[ i ].u );
+   }
+  const double v = bnx->get_var_value();
+  check( in_box , k + ": not an integer point of the box" );
+  check( std::abs( value( inst.data , xv ) - v ) <= tol ,
+         k + ": not of the value given" );
+  check( std::abs( ( inst.max ? bnx->get_lb() : bnx->get_ub() ) - v ) <=
+         tol , k + ": the bound on its side is not its value" );
+  if( ! vals.empty() )
+   check( inst.max ? v <= vals.back() + tol : v >= vals.back() - tol ,
+          k + ": better than the one before it" );
+  check( std::find( points.begin() , points.end() , xv ) == points.end() ,
+         k + ": equal to one before it" );
+  vals.push_back( v );
+  points.push_back( std::move( xv ) );
+  } while( bnx->new_var_solution() );
+ return( vals );
+ }
+
+/*--------------------------------------------------------------------------*/
+/// the pool of solutions [see intMaxSol]: up to intMaxSol different integer
+/// points, sorted, read from the incumbent again after a compute() with
+/// nothing changed, none with the default; the pool of a solve stopped by
+/// a budget written to the file of the frontier [see strCheckpointFile]
+/// with its values, and read back by the BranchAndXSolver that goes on,
+/// whose solutions are then at least as good, one by one
+
+void test_solution_pool( void )
+{
+ std::cout << "a pool of solutions" << std::endl;
+ const std::string file = ( std::filesystem::temp_directory_path() /
+                            ( "BranchAndXSolver-pool-" + std::to_string(
+                              std::chrono::steady_clock::now()
+                              .time_since_epoch().count() ) + ".nc" ) )
+                          .string();
+ struct Run {
+  const char * name;
+  int method , K , explorer;
+  };
+ const Run runs[] = {
+  { "BestFS" , BranchAndXSolver::BestFS , 1 , BranchAndXSolver::OwnExplorer } ,
+  { "DFS" , BranchAndXSolver::DFS , 1 , BranchAndXSolver::OwnExplorer } ,
+  { "DFS K=4" , BranchAndXSolver::DFS , 4 , BranchAndXSolver::OwnExplorer } ,
+  { "scheme K=4" , BranchAndXSolver::BestFS , 4 ,
+                   BranchAndXSolver::SchemeExplorer } };
+ for( bool max : { false , true } )
+  for( const auto & r : runs ) {
+   const std::string tag = std::string( "pool, " ) + r.name +
+                           ( max ? ", max" : ", min" );
+   auto inst = make_copyable( max ? 11 : 7 , max , 10 );
+   auto bnx = new_bnx( "InnerBSCfg-rounding.txt" );
+   set_int( bnx , "intSolveMethod" , r.method );
+   set_int( bnx , "intMaxThread" , r.K );
+   set_int( bnx , "intTreeExplorer" , r.explorer );
+   set_int( bnx , "intMaxSol" , 4 );
+   inst.block->register_Solver( bnx );
+   solve_and_check( bnx , inst , tag );
+   const auto vals = read_pool( bnx , inst , tag );
+   std::cout << "  " << vals.size() << " solutions" << std::endl;
+   check( ( vals.size() >= 2 ) && ( vals.size() <= 4 ) ,
+          tag + ": " + std::to_string( vals.size() ) + " solutions" );
+   // nothing changed: the same answer, from the incumbent again
+   bnx->compute();
+   check( read_pool( bnx , inst , tag + ", again" ) == vals ,
+          tag + ": another pool with nothing changed" );
+   // the default: the incumbent alone
+   set_int( bnx , "intMaxSol" , 1 );
+   solve_and_check( bnx , inst , tag + ", intMaxSol 1" );
+   check( read_pool( bnx , inst , tag + ", intMaxSol 1" ).size() == 1 ,
+          tag + ": more than one solution with intMaxSol 1" );
+   destroy( inst );
+   }
+
+ // a stopped solve, its pool in the file, and the one that goes on from it
+ for( bool max : { false , true } ) {
+  const std::string tag = std::string( "pool, checkpoint" ) +
+                          ( max ? ", max" : ", min" );
+  std::vector< double > stopped;
+  {
+   auto inst = make_copyable( max ? 11 : 7 , max , 10 );
+   auto bnx = new_bnx( "InnerBSCfg-rounding.txt" );
+   set_int( bnx , "intSolveMethod" , BranchAndXSolver::DFS );
+   set_int( bnx , "intMaxSol" , 3 );
+   set_int( bnx , "intMaxNodes" , 12 );
+   set_str( bnx , "strCheckpointFile" , file );
+   inst.block->register_Solver( bnx );
+   solve_and_check_stop( bnx , inst , Solver::kStopIter , tag + ", stopped" );
+   stopped = read_pool( bnx , inst , tag + ", stopped" );
+   destroy( inst );
+   }
+  std::cout << "  " << stopped.size() << " solutions when stopped"
+            << std::endl;
+  check( stopped.size() >= 2 , tag + ": " + std::to_string(
+         stopped.size() ) + " solutions when stopped" );
+  {
+   NcLock lock;
+   netCDF::NcFile f( file , netCDF::NcFile::read );
+   std::size_t k = 0;
+   for( ; ! f.getGroup( "Pool_" + std::to_string( k ) ).isNull() ; ++k ) {
+    double v;
+    f.getGroup( "Pool_" + std::to_string( k ) ).getAtt( "value" ).
+      getValues( & v );
+    check( ( k + 1 < stopped.size() ) && ( v == stopped[ k + 1 ] ) ,
+           tag + ": Pool_" + std::to_string( k ) + " not in the file" );
+    }
+   check( k + 1 == stopped.size() , tag + ": " + std::to_string( k ) +
+          " groups Pool_k in the file" );
+   }
+  auto inst = make_copyable( max ? 11 : 7 , max , 10 );
+  auto bnx = new_bnx( "InnerBSCfg-rounding.txt" );
+  set_int( bnx , "intSolveMethod" , BranchAndXSolver::BestFS );
+  set_int( bnx , "intMaxSol" , 3 );
+  set_str( bnx , "strRestartFile" , file );
+  inst.block->register_Solver( bnx );
+  solve_and_check( bnx , inst , tag + ", restarted" );
+  const auto vals = read_pool( bnx , inst , tag + ", restarted" );
+  check( vals.size() >= stopped.size() , tag + ": fewer solutions" );
+  for( std::size_t k = 0 ; k < std::min( vals.size() , stopped.size() ) ;
+       ++k )
+   check( max ? vals[ k ] >= stopped[ k ] - tol
+              : vals[ k ] <= stopped[ k ] + tol ,
+          tag + ": solution " + std::to_string( k ) + " worse" );
+  destroy( inst );
+  // the file read by a BranchAndXSolver that keeps no pool
+  inst = make_copyable( max ? 11 : 7 , max , 10 );
+  bnx = new_bnx( "InnerBSCfg-rounding.txt" );
+  set_str( bnx , "strRestartFile" , file );
+  inst.block->register_Solver( bnx );
+  solve_and_check( bnx , inst , tag + ", restarted with no pool" );
+  check( ! bnx->new_var_solution() , tag + ": a pool with intMaxSol 1" );
+  destroy( inst );
+  }
+
+ std::remove( file.c_str() );
+ }
+
+/*--------------------------------------------------------------------------*/
 /// a parallel exploration of a Block that gives no copy of itself: each
 /// worker explores an AbstractBlock mirroring it, and the optimum is found
 
@@ -5060,6 +5219,7 @@ int main( void )
   test_node_state ,
   test_resume ,
   test_checkpoint ,
+  test_solution_pool ,
   test_parameters ,
   test_detach_reattach ,
   test_objective_change ,

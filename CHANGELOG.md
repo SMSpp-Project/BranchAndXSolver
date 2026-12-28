@@ -9,6 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- a pool of solutions: with `intMaxSol` k > 1, `BranchAndXSolver` keeps
+  besides the incumbent up to k - 1 other feasible solutions, sorted by
+  value, different from each other and within `dblRAccSol` and
+  `dblAAccSol` of the incumbent (of the global bound at the end), which
+  `new_var_solution()` goes through after the first `get_var_solution()`,
+  `get_var_value()` and the bound on the side of the solutions giving the
+  value of the current one; the pool collects the incumbents replaced by
+  better ones, the true solutions of the relaxations and the solutions of
+  the heuristics that do not improve the incumbent (read only if the pool
+  would keep them), and their further solutions (`new_true_var_solution()`,
+  `new_var_solution()`), it is shared by all the explorations, and it is
+  kept across `compute()` with `intReoptimize` as the incumbent is; with
+  the default `intMaxSol` 1 there is no pool; the unit test checks it
+  (`test_solution_pool`)
+
 - `BranchAndXSolver::get_incumbent_sources()`, the true solutions that the
   `RelaxationSolver` have given in the last `compute()` and those of them
   that have become the incumbent, by source (the solution of the
@@ -170,6 +185,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- the file of `strCheckpointFile` has also the solutions of the pool, in
+  the groups `Pool_<k>` with the attribute `value`, which `strRestartFile`
+  reads back; a file without them is read with an empty pool
+- `intMaxSol`, `dblRAccSol` and `dblAAccSol` are stored by
+  `BranchAndXSolver`, and `get_int_par()` / `get_dbl_par()` give them back
 - the re-solves of a kept tree, by the own serial exploration
   (`intReoptimize`) and by the scheme explorer (`intBnXIncremental`), keep
   the incumbent of the last `compute()` when the changes since leave it

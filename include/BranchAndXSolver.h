@@ -287,6 +287,16 @@ namespace SMSpp_di_unipi_it
  * BranchAndXSolver on the same Block goes on [see strRestartFile]. The
  * scheme explorer keeps no frontier [see intTreeExplorer].
  *
+ * \par Several solutions.
+ * Besides the incumbent, up to intMaxSol - 1 other feasible solutions may
+ * be kept, the best ones found within dblRAccSol and dblAAccSol of the best
+ * value, which are read by new_var_solution() and get_var_solution() in
+ * the order of their values, as Solver asks; these are the incumbents
+ * replaced by better ones and the solutions of the inner Solver that do
+ * not improve the incumbent, among which the points of a primal heuristic
+ * of the relaxation (say, a rounding or a feasibility pump), and they are
+ * shared by all the explorations [see new_var_solution()].
+ *
  * \par Tightening.
  * Any tightening of the relaxation (preprocessing, reduced-cost fixing,
  * cuts) is done by the RelaxationSolver on its own terms, which reads what
@@ -361,7 +371,12 @@ class BranchAndXSolver : public Solver {
    * solve from scratch. The incumbent of the last solve is kept, with its
    * value computed again if the Objective has changed, when it survives
    * the changes as in the tree of the schemes [see SchemeSolve() and
-   * get_frontier_counts()]. With the tree retained, the inner Solver are told
+   * get_frontier_counts()]. With any exploration, the solutions of the pool
+   * [see intMaxSol] are kept in the same way, each with its value computed
+   * again, those that do not survive being dropped (since SMS++ 0.9.0),
+   * while with intReoptimize = 0 the pool is emptied at each new
+   * exploration, as it is after any change by eModAll. With the tree
+   * retained, the inner Solver are told
    * that local fixings are not sound [see
    * GlobalInformation::str_LocalFixingAllowed], which may make the tree of
    * the first solve larger. The parallel depth-first exploration [see
@@ -798,7 +813,15 @@ class BranchAndXSolver : public Solver {
   * one line for the serial exploration, or, for a parallel one, a line for
   * its serial ramp-up (if any), one for each worker and one with their
   * totals [see ExploreStats], so that what a node costs to a worker can be
-  * compared with what it costs to the serial exploration. */
+  * compared with what it costs to the serial exploration.
+  *
+  * The inherited intMaxSol [1], stored here too since SMS++ 0.9.0, is the
+  * number of solutions kept, the incumbent included [see
+  * new_var_solution()]: with k > 1 the k - 1 best other feasible solutions
+  * found are kept as well, each one a Solution of the whole Block as the
+  * incumbent is, hence k is also how much memory they may take; 0 is taken
+  * as 1, the incumbent being needed by the reoptimization and by the
+  * checkpoint file. */
 
  void set_par( idx_type par , int value ) override {
   switch( par ) {
@@ -873,6 +896,9 @@ class BranchAndXSolver : public Solver {
    case( intLogVerb ):
     logVerb = value;
     break;
+   case( intMaxSol ):
+    maxSol = value;
+    break;
    default:
     Solver::set_par( par , value );
    }
@@ -927,7 +953,16 @@ class BranchAndXSolver : public Solver {
   *   so it does with the default, down to a leaf. It is also the plunge_gap
   *   of the plunging of the schemes [see intTreeExplorer], which follows
   *   the child of best bound. A negative value throws
-  *   std::invalid_argument. */
+  *   std::invalid_argument.
+  *
+  * - dblRAccSol [+INF] / dblAAccSol [+INF], since SMS++ 0.9.0: the
+  *   relative and absolute distance from the best value within which a
+  *   solution is kept in the pool [see intMaxSol and new_var_solution()],
+  *   i.e., for a minimization, a solution of value \f$ v \f$ is kept if
+  *   \f$ v - \underline{z} \leq \f$ dblAAccSol and \f$ v - \underline{z}
+  *   \leq \f$ dblRAccSol \f$ \max \{ |v| , |\underline{z}| , 1 \} \f$
+  *   (reversed for a maximization), \f$ \underline{z} \f$ being the
+  *   incumbent while the search runs and the global bound at its end. */
 
  void set_par( idx_type par , double value ) override {
   switch( par ) {
@@ -962,6 +997,12 @@ class BranchAndXSolver : public Solver {
             "dblPlungeQuot must be nonnegative" ) );
     plungeQuot = value;
     break;
+   case( dblRAccSol ):
+    rAccSol = value;
+    break;
+   case( dblAAccSol ):
+    aAccSol = value;
+    break;
    default:
     Solver::set_par( par , value );
    }
@@ -990,10 +1031,15 @@ class BranchAndXSolver : public Solver {
   *   what the file had: each open node as the sequence of the Changes of
   *   its path from the root [see Change::serialize()], top-down, with its
   *   relaxation bound, and then the incumbent with its Solution, the bound
-  *   of the closed region and the bounds of the nodes set aside unresolved.
-  *   A Change that cannot be serialized, i.e., one whose serialize() throws
-  *   or whose class cannot read back [see Change::deserialize()] what it
-  *   has written, makes compute() throw std::logic_error, the frontier
+  *   of the closed region and the bounds of the nodes set aside unresolved,
+  *   and, since SMS++ 0.9.0, the solutions of the pool [see intMaxSol],
+  *   the k-th one in the group "Pool_k" with its value in the attribute
+  *   "value", from the best to the worst; a file without them is read
+  *   with an empty pool, and those beyond the intMaxSol of the reader are
+  *   dropped. A Change that cannot be serialized, i.e., one whose
+  *   serialize() throws or whose class cannot read back [see
+  *   Change::deserialize()] what it has written, makes compute() throw
+  *   std::logic_error, the frontier
   *   staying in memory. The States of the nodes [see intNodeState] are not
   *   written. The empty name (the default) writes nothing.
   *
@@ -1253,22 +1299,63 @@ class BranchAndXSolver : public Solver {
   }
 
 /*--------------------------------------------------------------------------*/
- /// write the best solution found into the Variable of the Block
+ /// write the current solution into the Variable of the Block
+ /** Writes the best solution found, or, after new_var_solution() has
+  * returned true, the solution of the pool that it has moved to. */
 
- void get_var_solution( Configuration * solc = nullptr ) override {
-  if( bestSolution )
-   bestSolution->write( f_Block );
-  }
+ void get_var_solution( Configuration * solc = nullptr ) override;
 
 /*--------------------------------------------------------------------------*/
- /// return the value of the best solution found
+ /// move to the next solution of the pool, if there is one
+ /** With intMaxSol = k > 1, the BranchAndXSolver keeps, besides the best
+  * solution found (the incumbent), up to k - 1 other feasible solutions of
+  * the true problem, sorted by value from the best to the worst and
+  * different from each other (since SMS++ 0.9.0); the first
+  * get_var_solution() after compute() writes the incumbent, and each
+  * new_var_solution() returning true moves to the next solution of the
+  * pool, which the next get_var_solution() writes and whose value
+  * get_var_value() gives, as does get_ub() for a minimization (get_lb() for
+  * a maximization), the bound on the other side staying the global one.
+  * False is returned when there is no other solution, i.e., always with
+  * the default intMaxSol = 1, and then the current solution stays the
+  * last one.
+  *
+  * The pool collects (i) the incumbents that a better solution has
+  * replaced, (ii) the true solutions of the RelaxationSolver [see
+  * RelaxationSolver::get_true_solution()] and the solutions of the
+  * heuristics that do not improve the incumbent, read only if the pool
+  * would keep them, and (iii) the further true solutions of a relaxation
+  * [see RelaxationSolver::new_true_var_solution()] and further solutions of
+  * a heuristic [see Solver::new_var_solution()]. A solution enters the pool
+  * only if it is within dblRAccSol and dblAAccSol of the incumbent [see
+  * set_par( double )], and, at the end of compute(), those that are not
+  * within them of the global bound (of the incumbent if there is no finite
+  * bound), those worse than the cutoff [see dblUpCutOff] and the one equal
+  * to the incumbent are dropped; two solutions of the same value are
+  * compared by writing them in turn in the Block and reading the values of
+  * its ColVariable, which are then written back as they were. All the
+  * solutions are feasible ones, as dblFAccSol = 0 asks, which is the only
+  * value considered. Since the parallel explorations offer their solutions
+  * in an order that is not deterministic, which solutions of equal value
+  * are kept when the pool is full may change from one run to another.
+  *
+  * A compute() that finds nothing changed since a solve that has ended
+  * gives back the same answer, starting again from the incumbent; the pool
+  * also survives the changes as the incumbent does [see intReoptimize]. */
 
- OFValue get_var_value( void ) override { return( bestBound ); }
+ [[nodiscard]] bool new_var_solution( void ) override;
+
+/*--------------------------------------------------------------------------*/
+ /// return the value of the current solution [see new_var_solution()]
+
+ OFValue get_var_value( void ) override;
 
 /*--------------------------------------------------------------------------*/
  /// return a lower bound on the optimal objective function value
- /** For a maximization problem the incumbent is a valid lower bound; for a
-  * minimization one it is the global relaxation bound of the exploration,
+ /** For a maximization problem the incumbent is a valid lower bound (the
+  * value of the current solution of the pool, if new_var_solution() has
+  * moved to one); for a minimization one it is the global relaxation bound
+  * of the exploration,
   * i.e., the smallest among the relaxation bounds of the nodes left open and
   * the incumbent, which is the incumbent itself once the enumeration has been
   * completed; a node not evaluated yet has the relaxation bound of its father,
@@ -1281,9 +1368,10 @@ class BranchAndXSolver : public Solver {
 
 /*--------------------------------------------------------------------------*/
  /// return an upper bound on the optimal objective function value
- /** The symmetric of get_lb(): the incumbent for a minimization problem, the
-  * global relaxation bound (the largest among the relaxation bounds of the
-  * nodes left open and the incumbent) for a maximization one. */
+ /** The symmetric of get_lb(): the incumbent for a minimization problem (or
+  * the value of the current solution of the pool), the global relaxation
+  * bound (the largest among the relaxation bounds of the nodes left open
+  * and the incumbent) for a maximization one. */
 
  OFValue get_ub( void ) override;
 
@@ -1638,6 +1726,7 @@ class BranchAndXSolver : public Solver {
    case( intBnXTiesByDepth ):          return( bnxTiesByDepth ? 1 : 0 );
    case( intBnXIncremental ):          return( bnxIncremental ? 1 : 0 );
    case( intLogVerb ):                   return( logVerb );
+   case( intMaxSol ):                    return( maxSol );
    }
   return( Solver::get_int_par( par ) );
   }
@@ -1665,6 +1754,8 @@ class BranchAndXSolver : public Solver {
    case( dblLwCutOff ): return( lwCutOff );
    case( dblBnXLocalityGap ): return( bnxLocalityGap );
    case( dblPlungeQuot ): return( plungeQuot );
+   case( dblRAccSol ): return( rAccSol );
+   case( dblAAccSol ): return( aAccSol );
    }
   return( Solver::get_dbl_par( par ) );
   }
@@ -1948,6 +2039,8 @@ class BranchAndXSolver : public Solver {
   delete bestSolution;
   bestSolution = nullptr;
   bestBound = 0;
+  f_pool.reset();
+  f_solCursor = -1;
   for( auto slvr : v_created ) {
    slvr->set_id();  // the identity lent [see set_id()] is taken back
    slvr->set_Block( nullptr );
@@ -2684,6 +2777,23 @@ class BranchAndXSolver : public Solver {
 
  /// the inherited dblLwCutOff [see set_par( double )]
  double lwCutOff = - Inf< double >();
+
+ /// the inherited intMaxSol [see set_par( int )]
+ int maxSol = 1;
+
+ /// the inherited dblRAccSol [see set_par( double )]
+ double rAccSol = Inf< double >();
+
+ /// the inherited dblAAccSol [see set_par( double )]
+ double aAccSol = Inf< double >();
+
+ /// the solutions kept besides the incumbent [see intMaxSol], whose type
+ /// only the source knows, nullptr if intMaxSol <= 1
+ std::shared_ptr< void > f_pool;
+
+ /// the solution that get_var_solution() writes: -1 for the incumbent, k
+ /// for the k-th one of the pool [see new_var_solution()]
+ long f_solCursor = -1;
 
  /// the global information shared with the relaxations
  /** The GlobalInformation handed to every relaxation: the reserved hot
