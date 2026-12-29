@@ -117,6 +117,16 @@ The cases are:
   workers, in both senses: the optimum is found, a file of the other sense is
   refused, and a `Change` that cannot be serialized (a `GroupChange`) makes
   `compute()` throw `std::logic_error`, the frontier staying in memory;
+- the pool of solutions (`intMaxSol`, `test_solution_pool`) of the serial,
+  parallel depth-first and scheme explorations, in both senses, also after a
+  `compute()` with nothing changed and through the file of the frontier;
+  the same explorations with a `BlockConfig` whose `Solution` keeps no
+  `ColVariable` (`BlockCfg-rows.txt`, `test_solution_configuration`), whose
+  pool has to hold such solutions; and, with the tree kept by the own
+  serial exploration and by the scheme (`BXCfg-pool-reopt*.txt`), a bound
+  moved so as to cut the incumbent off but not the best solution of the
+  pool, which has to be the incumbent of the re-solve
+  (`test_pool_promotion`);
 - the parameters: names, defaults, a `ComputeConfig` setting them by name, the
   factory reset, invalid values, a `BlockSolverConfig` replaced on an attached
   `Solver`;

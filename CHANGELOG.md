@@ -23,6 +23,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   kept across `compute()` with `intReoptimize` as the incumbent is; with
   the default `intMaxSol` 1 there is no pool; the unit test checks it
   (`test_solution_pool`)
+- across two `compute()` with `intReoptimize` > 0, the best solution of
+  the pool that survives the changes becomes the incumbent if it is
+  better than the incumbent kept, which goes to the pool, or if the
+  incumbent is lost, in the serial exploration and in the tree kept by the
+  schemes (`intBnXIncremental`), where an incumbent lost is now also told
+  to the tree; the unit test checks it (`test_pool_promotion`)
+- what a solution of the pool keeps, as the incumbent, is the `Solution`
+  that the `Block` gives with no `Configuration`, i.e., the one that
+  `f_solution_Configuration` in its `BlockConfig` chooses; the unit test
+  checks it with a `BlockConfig` whose `Solution` keeps no `ColVariable`
+  (`BlockCfg-rows.txt`)
 
 - `BranchAndXSolver::get_incumbent_sources()`, the true solutions that the
   `RelaxationSolver` have given in the last `compute()` and those of them

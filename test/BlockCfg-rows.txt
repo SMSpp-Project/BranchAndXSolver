@@ -1,0 +1,52 @@
+# - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+# - - - - - - - - - - - - -  BlockCfg-rows.txt  - - - - - - - - - - - - - - -
+#
+# The BlockConfig of the AbstractBlock in test.cpp whose Solution keeps
+# only the RowConstraint, i.e., the duals of the BoxConstraint, and none of
+# the ColVariable [see AbstractBlock::get_Solution()]: the solutions of the
+# pool of the BranchAndXSolver are those [see test_solution_configuration()].
+#
+# - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+# - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+
+BlockConfig  # exact type of the Configuration object
+
+1  # the BlockConfig is a "differential" one
+
+2  # version of the BlockConfig format
+
+# the Configuration for the structure, i.e., the tree of sub-Block
+*  # [none]
+
+# static_constraints
+*  # [none]
+
+# dynamic_constraints
+*  # [none]
+
+# static_variables
+*  # [none]
+
+# dynamic_variables
+*  # [none]
+
+# objective
+*  # [none]
+
+# is_feasible
+*  # [none]
+
+# is_optimal
+*  # [none]
+
+# solution: 0 = ColVariableSolution, 1 = RowConstraintSolution, 2 =
+# ColRowSolution [see AbstractBlock::get_Solution()]
+SimpleConfiguration<int>
+1
+
+# extra
+*  # [none]
+
+# - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+# - - - - - - - - - - - -  END BlockCfg-rows.txt  - - - - - - - - - - - - - -
+# - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -

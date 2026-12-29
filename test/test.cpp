@@ -62,7 +62,8 @@
  * InnerBSCfg-columns.txt and InnerBSCfg-columns-mixed.txt (the relaxations
  * that read only some kinds), read from the working
  * directory, as are the ComputeConfig of the BranchAndXSolver whose re-solves
- * out of a kept tree are compared with solves from scratch (BXCfg*.txt).
+ * out of a kept tree are compared with solves from scratch (BXCfg*.txt) and
+ * the BlockConfig whose Solution keeps no ColVariable (BlockCfg-rows.txt).
  *
  * The test needs nothing but the core, so that the CI of BranchAndXSolver
  * builds this module alone. The relaxation acts on the Block rather than on
@@ -5192,6 +5193,137 @@ void test_changed_vars_new_function( void )
  }
 
 /*--------------------------------------------------------------------------*/
+/// the pool of solutions of a Block whose BlockConfig (BlockCfg-rows.txt)
+/// asks for the Solution that keeps only the RowConstraint [see
+/// AbstractBlock::get_Solution()], in the serial exploration, the parallel
+/// depth-first one with 4 workers, whose copies of the Block are given its
+/// BlockConfig, and the schemes with 4 workers: the optimum is found, the
+/// pool has more than one solution, sorted by value, and none of them
+/// writes the ColVariable; whether two of them of the same value are the
+/// same point cannot be told, since they keep none of it [see
+/// BXSolutionPool]
+
+void test_solution_configuration( void )
+{
+ std::cout << "a pool of Solution chosen by the BlockConfig" << std::endl;
+ static constexpr double mark = 1e30;   // in the ColVariable, never written
+ for( bool max : { false , true } )
+  for( const std::string cfg : { "BXCfg-pool.txt" , "BXCfg-pool-dfs.txt" ,
+                                 "BXCfg-pool-dfs4.txt" ,
+                                 "BXCfg-pool-scheme.txt" } ) {
+   const std::string tag = "Solution chosen, " + cfg +
+                           ( max ? ", max" : ", min" );
+   auto inst = make_copyable( max ? 11 : 7 , max , 10 );
+   std::unique_ptr< Configuration > c(
+                         Configuration::deserialize( "BlockCfg-rows.txt" ) );
+   auto bc = dynamic_cast< BlockConfig * >( c.get() );
+   check( bc , tag + ": BlockCfg-rows.txt has no BlockConfig" );
+   if( bc )
+    bc->apply( inst.block );
+   auto bnx = bnx_of( cfg );
+   inst.block->register_Solver( bnx );
+   int status = Solver::kError;
+   try {
+    status = bnx->compute();
+    }
+   catch( std::exception & e ) {
+    check( false , tag + ": compute() threw " + e.what() );
+    destroy( inst );
+    continue;
+    }
+   const double opt = closed_form( inst.data , inst.max );
+   check( ( status == Solver::kOK ) &&
+          ( std::abs( bnx->get_var_value() - opt ) <= tol ) ,
+          tag + ": status " + std::to_string( status ) + ", value " +
+          std::to_string( bnx->get_var_value() ) );
+   auto x = inst.block->get_static_variable_v< ColVariable >( "x" );
+   std::vector< double > vals;
+   do {
+    const std::string k = tag + ", solution " +
+                          std::to_string( vals.size() );
+    for( auto & xi : *x )
+     xi.set_value( mark );
+    bnx->get_var_solution();
+    bool kept = true;
+    for( const auto & xi : *x )
+     kept &= ( xi.get_value() == mark );
+    check( kept , k + ": it writes the ColVariable" );
+    const double v = bnx->get_var_value();
+    if( ! vals.empty() )
+     check( inst.max ? v <= vals.back() + tol : v >= vals.back() - tol ,
+            k + ": better than the one before it" );
+    vals.push_back( v );
+    } while( bnx->new_var_solution() );
+   std::cout << "  " << tag << ": " << vals.size() << " solutions"
+             << std::endl;
+   check( vals.size() >= 2 , tag + ": " + std::to_string( vals.size() ) +
+          " solutions" );
+   destroy( inst );
+   }
+ }
+
+/*--------------------------------------------------------------------------*/
+/// the best solution of the pool that becomes the incumbent: after a solve
+/// with a pool and a tree kept, by the own serial exploration
+/// (BXCfg-pool-reopt.txt) and by the scheme (BXCfg-pool-reopt-scheme.txt),
+/// a bound is moved so as to cut the incumbent off but not the first
+/// solution of the pool; the re-solve finds the optimum, and it has had an
+/// incumbent from the start [see BranchAndXSolver::get_frontier_counts()
+/// and BranchAndXSolver::get_kept_tree_repair()], which can only be the
+/// solution of the pool
+
+void test_pool_promotion( void )
+{
+ std::cout << "a solution of the pool promoted" << std::endl;
+ const auto shrink = Modification::eModCnsSide | Modification::eRegnShrink;
+ for( bool max : { false , true } )
+  for( const std::string cfg : { "BXCfg-pool-reopt.txt" ,
+                                 "BXCfg-pool-reopt-scheme.txt" } ) {
+   const bool scheme = ( cfg == "BXCfg-pool-reopt-scheme.txt" );
+   const std::string tag = "promotion, " + cfg + ( max ? ", max" : ", min" );
+   auto inst = make( max ? 11 : 7 , max );
+   auto bnx = bnx_of( cfg );
+   inst.block->register_Solver( bnx );
+   solve_and_check( bnx , inst , tag + ", first" );
+   auto x = inst.block->get_static_variable_v< ColVariable >( "x" );
+   const auto point = [ & ]( void ) {
+    bnx->get_var_solution();
+    std::vector< double > p;
+    for( const auto & xi : *x )
+     p.push_back( xi.get_value() );
+    return( p );
+    };
+   const auto best = point();
+   if( ! bnx->new_var_solution() ) {
+    check( false , tag + ": no pool" );
+    destroy( inst );
+    continue;
+    }
+   const auto next = point();
+   std::size_t i = 0;
+   while( ( i < best.size() ) && ( best[ i ] == next[ i ] ) )
+    ++i;
+   if( i == best.size() ) {
+    check( false , tag + ": the first solution of the pool is the "
+           "incumbent" );
+    destroy( inst );
+    continue;
+    }
+   // the incumbent cut off, the solution of the pool in the region
+   if( next[ i ] < best[ i ] )
+    move_bound( inst , i , true , best[ i ] - 0.5 , shrink );
+   else
+    move_bound( inst , i , false , best[ i ] + 0.5 , shrink );
+   solve_and_check( bnx , inst , tag + ", incumbent cut off" );
+   const auto bx = static_cast< BranchAndXSolver * >( bnx );
+   const bool promoted = scheme ? bx->get_kept_tree_repair().kept
+                                : bx->get_frontier_counts().incumbent;
+   check( promoted , tag + ": no incumbent from the pool" );
+   destroy( inst );
+   }
+ }
+
+/*--------------------------------------------------------------------------*/
 
 int main( void )
 {
@@ -5220,6 +5352,8 @@ int main( void )
   test_resume ,
   test_checkpoint ,
   test_solution_pool ,
+  test_solution_configuration ,
+  test_pool_promotion ,
   test_parameters ,
   test_detach_reattach ,
   test_objective_change ,

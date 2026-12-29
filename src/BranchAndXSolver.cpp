@@ -818,6 +818,16 @@ class BXSolutionPool {
   threshold();
   }
 
+ /// the best entry, taken out of the pool, which must not be empty [see
+ /// promote()]
+ Entry pop( void ) {
+  std::lock_guard< std::mutex > guard( f_mutex );
+  Entry e = std::move( v_entries.front() );
+  v_entries.erase( v_entries.begin() );
+  threshold();
+  return( e );
+  }
+
  /// drops all the entries
  void clear( void ) {
   std::lock_guard< std::mutex > guard( f_mutex );
@@ -913,6 +923,41 @@ class BXSolutionPool {
 static BXSolutionPool * pool_of( const std::shared_ptr< void > & p )
 {
  return( static_cast< BXSolutionPool * >( p.get() ) );
+ }
+
+/// the best solution of the pool p takes the place of the incumbent sol of
+/// value v (NaN if it is lost) if it is strictly better than beat, in the
+/// sense of the Block (minimizing or not): sol and v become it and its
+/// value, and the incumbent, unless lost, goes to p, while one lost is
+/// deleted; the solution is taken out of p, or, with copy, it stays there
+/// and sol is a copy of it, as for the schemes, whose pool keeps a copy of
+/// each solution found, the incumbent included until the end [see
+/// BXWorker]; false if p has nothing better [see
+/// BranchAndXSolver::compute() and revalue()]
+
+static bool promote( BXSolutionPool * p , double beat , bool minimizing ,
+                     double & v , std::unique_ptr< Solution > & sol ,
+                     bool copy = false )
+{
+ if( ( ! p ) || ( ! p->size() ) ||
+     ( ! improves( p->entries().front().value , beat , minimizing ) ) )
+  return( false );
+ std::unique_ptr< Solution > s;
+ double w;
+ if( copy ) {
+  s.reset( p->entries().front().sol->clone() );
+  w = p->entries().front().value;
+  }
+ else {
+  auto e = p->pop();
+  s = std::move( e.sol );
+  w = e.value;
+  }
+ if( sol && ( ! std::isnan( v ) ) )
+  p->insert( v , std::move( sol ) );
+ sol = std::move( s );
+ v = w;
+ return( true );
  }
 
 /*--------------------------------------------------------------------------*/
@@ -2623,13 +2668,20 @@ double survives( const std::vector< sp_Mod > & told , Solution * sol ,
 /*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -*/
 /// tells the tree kept that its incumbent stays when it survives the
 /// Modification told [see survives()], with its value computed again if
-/// they have changed the objective; sign turns a value of the Block b into
-/// one of the search; a change of neither the region nor the objective
-/// tells nothing, and an incumbent lost is left to the rules of the events
-/// told
+/// they have changed the objective, and that it is lost otherwise; sign
+/// turns a value of the Block b into one of the search; a change of
+/// neither the region nor the objective tells nothing. The best solution
+/// of the pool, which has survived them too [see compute()], takes the
+/// place of the incumbent if it is better or if the incumbent is lost
+/// [see promote()], the solution of the node of the incumbent becoming a
+/// copy of it; the node is a copy too, and that of the tree is left as it
+/// is, but the region of the node may no longer contain its solution,
+/// which is why an incumbent lost is told to the tree rather than left to
+/// the rules of the events told
 
 void revalue( BXKept & kept , const std::vector< sp_Mod > & told ,
-              Block * b , double sign , const BXRelax & rs )
+              Block * b , double sign , const BXRelax & rs ,
+              BXSolutionPool * pool )
 {
  const auto & n = kept.inc.incumbent_node();
  if( ( ! n ) || ( ! ( *n )->solution ) || std::isnan( kept.value ) )
@@ -2638,10 +2690,18 @@ void revalue( BXKept & kept , const std::vector< sp_Mod > & told ,
  what_changes( told , shrinks , objective );
  if( ! ( shrinks || objective ) )
   return;
- const double v = survives( told , ( *n )->solution.get() , kept.value ,
-                            kept.evaluable , b , rs );
- if( ! std::isnan( v ) )
-  kept.inc.on( BXInc::IncumbentRevalued{ sign * v } );
+ double v = survives( told , ( *n )->solution.get() , kept.value ,
+                      kept.evaluable , b , rs );
+ const bool lost = std::isnan( v );
+ if( promote( pool , lost ? sign * Inf< double >() : v , sign > 0 , v ,
+              ( *n )->solution , true ) )
+  ( *n )->found = v;
+ else
+  if( lost ) {
+   kept.inc.on( BXInc::IncumbentInvalidated{} );
+   return;
+   }
+ kept.inc.on( BXInc::IncumbentRevalued{ sign * v } );
  }
 
 /*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -*/
@@ -3134,6 +3194,26 @@ int BranchAndXSolver::compute( bool changedvars )
      f_incumbentCell->store( v );
      f_frontier_counts.incumbent = true;
      }
+    }
+   // and the best solution of the pool, which has survived the changes
+   // too, takes the place of the incumbent if it is better, or of the
+   // cutoff if the incumbent is lost [see promote()]
+   if( ( ! astar ) && reoptimize && ( ! parallelDFS ) &&
+       ( changes != Modification::eModAll ) ) {
+    const bool kept = ( bestBound != no_incumbent() );
+    double v = kept ? bestBound : std::numeric_limits< double >::quiet_NaN();
+    std::unique_ptr< Solution > sol( kept ? bestSolution : nullptr );
+    if( promote( pool_of( f_pool ) , f_incumbentCell->load() ,
+                 ! f_maximizing , v , sol ) ) {
+     if( ! kept )
+      delete bestSolution;
+     bestSolution = sol.release();
+     bestBound = v;
+     f_incumbentCell->store( v );
+     f_frontier_counts.incumbent = true;
+     }
+    else
+     ( void ) sol.release();
     }
    }
   // one exploration, parameterized by the open set that the strategy asks
@@ -5166,7 +5246,8 @@ int BranchAndXSolver::SchemeSolve( std::mutex & globalMutex , int K )
    for( std::uint32_t j = 0 ; j < b0.size() ; ++j )
     if( b.all || b.grown[ j ] )
      kept->grown[ j ] = kept->epoch;
-   revalue( *kept , told , f_Block , c.sign() , f_RelaxationSolvers );
+   revalue( *kept , told , f_Block , c.sign() , f_RelaxationSolvers ,
+            pool_of( f_pool ) );
    repairTime = seconds_since( repairStart );
    }
   else {                            // from the root

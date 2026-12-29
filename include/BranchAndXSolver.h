@@ -375,7 +375,13 @@ class BranchAndXSolver : public Solver {
    * [see intMaxSol] are kept in the same way, each with its value computed
    * again, those that do not survive being dropped (since SMS++ 0.9.0),
    * while with intReoptimize = 0 the pool is emptied at each new
-   * exploration, as it is after any change by eModAll. With the tree
+   * exploration, as it is after any change by eModAll. Where the incumbent
+   * is kept (the serial exploration and the tree of the schemes, see
+   * intBnXIncremental), the best solution of the pool that survives takes
+   * its place if it is better than it, or than the cutoff if the incumbent
+   * is lost, and the incumbent, if not lost, goes to the pool (since SMS++
+   * 0.9.0); the parallel depth-first exploration and the schemes that do
+   * not keep their tree keep no incumbent, and so promote none. With the tree
    * retained, the inner Solver are told
    * that local fixings are not sound [see
    * GlobalInformation::str_LocalFixingAllowed], which may make the tree of
@@ -1341,7 +1347,20 @@ class BranchAndXSolver : public Solver {
   *
   * A compute() that finds nothing changed since a solve that has ended
   * gives back the same answer, starting again from the incumbent; the pool
-  * also survives the changes as the incumbent does [see intReoptimize]. */
+  * also survives the changes as the incumbent does, its best solution
+  * taking the place of an incumbent lost [see intReoptimize].
+  *
+  * What each solution keeps, the incumbent included, is the Solution that
+  * the Block (or its copy, in a parallel exploration) gives when no
+  * Configuration is passed [see Block::get_Solution()], since every inner
+  * Solver is asked for one with none [see
+  * RelaxationSolver::get_true_solution()]: hence the one that
+  * f_solution_Configuration in the BlockConfig of the Block chooses (since
+  * SMS++ 0.9.0), e.g., a Solution with only some of the Variable, which
+  * also bounds the memory that the pool takes. The copies of the Block are
+  * given its BlockConfig [see copy_of_Block()], but its AbstractBlock
+  * mirror, used when the Block gives no copy, is not, and the solutions
+  * found by the workers are then ColVariableSolution. */
 
  [[nodiscard]] bool new_var_solution( void ) override;
 
@@ -1400,7 +1419,9 @@ class BranchAndXSolver : public Solver {
   * changed the Objective; incumbent says whether it has been. */
 
  struct FrontierCounts {
-  bool incumbent = false; ///< the incumbent of the previous one is kept
+  /// a solution of the previous one is the incumbent, the incumbent kept or
+  /// one of the pool [see intReoptimize]
+  bool incumbent = false;
   long frontier = 0;      ///< nodes of the frontier looked at
   long evaluated = 0;     ///< of them, evaluated during the re-seeding
   long shifted = 0;       ///< of them, bounded again without evaluation
