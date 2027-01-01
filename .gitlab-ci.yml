@@ -33,6 +33,9 @@ build:
     - eval $(ssh-agent -s)
     - ssh-add <(echo "$SMSPP_DEPLOY_KEY")
     - mkdir -p ~/.ssh && ssh-keyscan -H gitlab.com >> ~/.ssh/known_hosts
+    # the cache may come from a job run with umask 0000 [see ci/runner.yml
+    # of the umbrella]
+    - if [ -d smspp-project ]; then chmod -R go-w smspp-project; fi
     # the pull does not recurse into the submodules: CMake initializes
     # the ones the enabled modules need, and a revision the pull walks
     # through may pin a submodule commit no longer on its remote
