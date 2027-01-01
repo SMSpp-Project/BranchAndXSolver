@@ -126,7 +126,14 @@ The cases are:
   serial exploration and by the scheme (`BXCfg-pool-reopt*.txt`), a bound
   moved so as to cut the incumbent off but not the best solution of the
   pool, which has to be the incumbent of the re-solve
-  (`test_pool_promotion`);
+  (`test_pool_promotion`); the incumbent and the pool carried by every
+  exploration, the parallel depth-first one and the stealing scheme on 4
+  workers, which keep no tree, included (`BXCfg-pool-reopt-dfs4.txt`,
+  `BXCfg-pool-reopt-scheme4.txt`): after a bound moved off the incumbent,
+  a constant added to the `Objective` and a bound that cuts the incumbent
+  off but not the best solution of the pool, the re-solve finds the
+  optimum and starts from a solution of the last one
+  (`test_carried_solutions`);
 - the parameters: names, defaults, a `ComputeConfig` setting them by name, the
   factory reset, invalid values, a `BlockSolverConfig` replaced on an attached
   `Solver`;

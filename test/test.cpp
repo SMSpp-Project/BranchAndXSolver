@@ -1314,13 +1314,16 @@ class BoxBlock : private BoxStorage , public AbstractBlock {
   set_objective( f_obj );
   }
 
- /// the copy, with the bounds that the box has now
+ /// the copy, with the bounds and the Objective that the box has now
  Block * get_R3_Block( Configuration * r3bc = nullptr ,
                        Block * base = nullptr ,
                        Block * father = nullptr ) override {
   if( r3bc || base )
    return( AbstractBlock::get_R3_Block( r3bc , base , father ) );
-  return( new BoxBlock( current_data() , f_max ) );
+  auto copy = new BoxBlock( current_data() , f_max );
+  copy->function()->set_constant_term( function()->get_constant_term() ,
+                                       eNoMod );
+  return( copy );
   }
 
  DQuadFunction * function( void ) {
@@ -1329,12 +1332,17 @@ class BoxBlock : private BoxStorage , public AbstractBlock {
 
  protected:
 
- /// the data it was built out of, with the bounds that the box has now
+ /// the data it was built out of, with the bounds and the coefficients
+ /// that the box has now
  std::vector< Coord > current_data( void ) const {
   auto data = f_data;
+  const auto f = static_cast< const DQuadFunction * >(
+                                                    f_obj->get_function() );
   for( std::size_t i = 0 ; i < data.size() ; ++i ) {
    data[ i ].l = f_boxes[ i ].get_lhs();
    data[ i ].u = f_boxes[ i ].get_rhs();
+   data[ i ].b = f->get_linear_coefficient( i );
+   data[ i ].q = f->get_quadratic_coefficient( i );
    }
   return( data );
   }
@@ -1465,12 +1473,13 @@ std::string get_str( Solver * s , const std::string & name )
  }
 
 /*--------------------------------------------------------------------------*/
-/// solve and check status, value, bounds and solution against the optimum
+/// solve and check status, value, bounds and solution against the optimum,
+/// shift being the constant term of the Objective
 
 void solve_and_check( Solver * bnx , Instance & inst ,
-                      const std::string & name )
+                      const std::string & name , double shift = 0 )
 {
- const double opt = closed_form( inst.data , inst.max );
+ const double opt = closed_form( inst.data , inst.max ) + shift;
  int status = Solver::kError;
  try {
   status = bnx->compute();
@@ -1506,7 +1515,7 @@ void solve_and_check( Solver * bnx , Instance & inst ,
             ( xi >= inst.data[ i ].l ) && ( xi <= inst.data[ i ].u );
   }
  check( in_box , name + ": the solution is not an integer point of the box" );
- check( std::abs( value( inst.data , xv ) - opt ) <= tol ,
+ check( std::abs( value( inst.data , xv ) + shift - opt ) <= tol ,
         name + ": the solution is not optimal" );
  }
 
@@ -4035,7 +4044,9 @@ Solver * bnx_of( const std::string & file )
 void move_bound( Instance & inst , std::size_t i , bool upper , double v ,
                  Modification::ModConcern c )
 {
- auto & box = ( *inst.box )[ i ];
+ auto & box = inst.box ? ( *inst.box )[ i ]
+                       : ( * inst.block->get_static_constraint_v<
+                                             BoxConstraint >( "box" ) )[ i ];
  ( upper ? inst.data[ i ].u : inst.data[ i ].l ) = v;
  if( ! c ) {
   if( upper )
@@ -5324,6 +5335,101 @@ void test_pool_promotion( void )
  }
 
 /*--------------------------------------------------------------------------*/
+/// the solutions carried across compute() whatever the exploration [see
+/// BranchAndXSolver::carry_solutions()]: by the own serial exploration and
+/// by the scheme, which keep their tree (BXCfg-pool-reopt.txt and
+/// BXCfg-pool-reopt-scheme.txt), and by the parallel depth-first one and
+/// the stealing scheme on 4 workers, which keep none
+/// (BXCfg-pool-reopt-dfs4.txt and BXCfg-pool-reopt-scheme4.txt). After a
+/// first solve, (i) a bound is moved so as to leave the incumbent in the
+/// region, (ii) the Objective is shifted by a constant, which leaves the
+/// incumbent optimal with another value, and (iii) a bound is moved so as
+/// to cut the incumbent off but not the first solution of the pool; after
+/// each, the re-solve finds the optimum and has started from a solution of
+/// the last one [see BranchAndXSolver::get_frontier_counts()], which after
+/// (ii) has been valued again, since the value found is the new optimum,
+/// and after (iii) can only be the solution of the pool
+
+void test_carried_solutions( void )
+{
+ std::cout << "the solutions carried by every exploration" << std::endl;
+ const auto shrink = Modification::eModCnsSide | Modification::eRegnShrink;
+ for( bool max : { false , true } )
+  for( const std::string cfg : { "BXCfg-pool-reopt.txt" ,
+                                 "BXCfg-pool-reopt-scheme.txt" ,
+                                 "BXCfg-pool-reopt-dfs4.txt" ,
+                                 "BXCfg-pool-reopt-scheme4.txt" } ) {
+   const std::string tag = "carried, " + cfg + ( max ? ", max" : ", min" );
+   auto inst = make_copyable( max ? 11 : 7 , max , 10 );
+   auto bnx = bnx_of( cfg );
+   inst.block->register_Solver( bnx );
+   const auto bx = static_cast< BranchAndXSolver * >( bnx );
+   auto x = inst.block->get_static_variable_v< ColVariable >( "x" );
+   const auto point = [ & ]( void ) {
+    bnx->get_var_solution();
+    std::vector< double > p;
+    for( const auto & xi : *x )
+     p.push_back( xi.get_value() );
+    return( p );
+    };
+   solve_and_check( bnx , inst , tag + ", first" );
+
+   // (i) a bound off the incumbent
+   auto inc = point();
+   std::size_t i = 0;
+   while( ( i < inc.size() ) &&
+          ( std::floor( inst.data[ i ].u ) <= inc[ i ] ) &&
+          ( std::ceil( inst.data[ i ].l ) >= inc[ i ] ) )
+    ++i;
+   if( i == inc.size() ) {
+    check( false , tag + ": no bound off the incumbent" );
+    destroy( inst );
+    continue;
+    }
+   if( std::floor( inst.data[ i ].u ) > inc[ i ] )
+    move_bound( inst , i , true , inc[ i ] + 0.5 , shrink );
+   else
+    move_bound( inst , i , false , inc[ i ] - 0.5 , shrink );
+   solve_and_check( bnx , inst , tag + ", incumbent in the region" );
+   check( bx->get_frontier_counts().incumbent ,
+          tag + ", incumbent in the region: no solution carried" );
+
+   // (ii) the Objective shifted, the incumbent valued again
+   worsen( inst );
+   const double shift = inst.f->get_constant_term();
+   solve_and_check( bnx , inst , tag + ", Objective shifted" , shift );
+   check( bx->get_frontier_counts().incumbent ,
+          tag + ", Objective shifted: no solution carried" );
+
+   // (iii) the incumbent cut off, the first solution of the pool promoted
+   inc = point();
+   if( ! bnx->new_var_solution() ) {
+    check( false , tag + ": no pool" );
+    destroy( inst );
+    continue;
+    }
+   const auto next = point();
+   i = 0;
+   while( ( i < inc.size() ) && ( inc[ i ] == next[ i ] ) )
+    ++i;
+   if( i == inc.size() ) {
+    check( false , tag + ": the first solution of the pool is the "
+           "incumbent" );
+    destroy( inst );
+    continue;
+    }
+   if( next[ i ] < inc[ i ] )
+    move_bound( inst , i , true , inc[ i ] - 0.5 , shrink );
+   else
+    move_bound( inst , i , false , inc[ i ] + 0.5 , shrink );
+   solve_and_check( bnx , inst , tag + ", incumbent cut off" , shift );
+   check( bx->get_frontier_counts().incumbent ,
+          tag + ", incumbent cut off: no solution of the pool promoted" );
+   destroy( inst );
+   }
+ }
+
+/*--------------------------------------------------------------------------*/
 
 int main( void )
 {
@@ -5354,6 +5460,7 @@ int main( void )
   test_solution_pool ,
   test_solution_configuration ,
   test_pool_promotion ,
+  test_carried_solutions ,
   test_parameters ,
   test_detach_reattach ,
   test_objective_change ,

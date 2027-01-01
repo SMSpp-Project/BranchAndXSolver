@@ -295,7 +295,10 @@ namespace SMSpp_di_unipi_it
  * replaced by better ones and the solutions of the inner Solver that do
  * not improve the incumbent, among which the points of a primal heuristic
  * of the relaxation (say, a rounding or a feasibility pump), and they are
- * shared by all the explorations [see new_var_solution()].
+ * shared by all the explorations [see new_var_solution()]. The incumbent
+ * and the pool are external to the tree, and they are carried across
+ * compute() in the same way whatever the exploration [see
+ * carry_solutions()].
  *
  * \par Tightening.
  * Any tightening of the relaxation (preprocessing, reduced-cost fixing,
@@ -368,29 +371,31 @@ class BranchAndXSolver : public Solver {
    * each solve a subtree whose leaves are all infeasible is collapsed into
    * its root, and a frontier to be re-evaluated whole that has more nodes
    * than the last solve from scratch has evaluated is discarded for a new
-   * solve from scratch. The incumbent of the last solve is kept, with its
-   * value computed again if the Objective has changed, when it survives
-   * the changes as in the tree of the schemes [see SchemeSolve() and
-   * get_frontier_counts()]. With any exploration, the solutions of the pool
-   * [see intMaxSol] are kept in the same way, each with its value computed
-   * again, those that do not survive being dropped (since SMS++ 0.9.0),
-   * while with intReoptimize = 0 the pool is emptied at each new
-   * exploration, as it is after any change by eModAll. Where the incumbent
-   * is kept (the serial exploration and the tree of the schemes, see
-   * intBnXIncremental), the best solution of the pool that survives takes
-   * its place if it is better than it, or than the cutoff if the incumbent
-   * is lost, and the incumbent, if not lost, goes to the pool (since SMS++
-   * 0.9.0); the parallel depth-first exploration and the schemes that do
-   * not keep their tree keep no incumbent, and so promote none. With the tree
-   * retained, the inner Solver are told
-   * that local fixings are not sound [see
+   * solve from scratch. The solutions, which are external to the tree,
+   * are carried in the same way by every exploration, whether it keeps a
+   * tree or not [see carry_solutions()]: the incumbent of the last solve
+   * is kept, with its value computed again if the Objective has changed,
+   * when it survives the changes [see SchemeSolve()] and is better than
+   * the cutoff, and so is each solution of the pool [see intMaxSol], those
+   * that do not survive being dropped; the best solution of the pool that
+   * survives takes the place of the incumbent if it is better than it, or
+   * than the cutoff if the incumbent is lost, and the incumbent, if not
+   * lost, goes to the pool; the exploration starts from the incumbent so
+   * carried [see get_frontier_counts()] (since SMS++ 0.9.0; before, the
+   * parallel depth-first exploration and the schemes that keep no tree
+   * started with no incumbent). With intReoptimize = 0 nothing is carried,
+   * unless the schemes keep their tree [see intBnXIncremental], which is
+   * a reoptimization too, and the pool is emptied at each new exploration,
+   * as it is after any change by eModAll. With the tree retained, the
+   * inner Solver are told that local fixings are not sound [see
    * GlobalInformation::str_LocalFixingAllowed], which may make the tree of
    * the first solve larger. The parallel depth-first exploration [see
-   * ParallelDFSSolve()] retains nothing for reoptimization, and solves from
-   * scratch after any change; the frontier of a solve stopped by a budget
-   * is another matter (see "Stopping and resuming" in the class
-   * description). The scheme explorer [see intTreeExplorer]
-   * keeps a tree of its own only with intBnXIncremental.
+   * ParallelDFSSolve()] retains no tree for reoptimization, and explores
+   * from the root after any change, from the solutions carried; the
+   * frontier of a solve stopped by a budget is another matter (see
+   * "Stopping and resuming" in the class description). The scheme
+   * explorer [see intTreeExplorer] keeps a tree of its own only with
+   * intBnXIncremental.
    *
    * With 1 every node of the frontier is evaluated again under the new
    * data, unless the bounds of the nodes stay valid under it, when they
@@ -827,7 +832,9 @@ class BranchAndXSolver : public Solver {
   * found are kept as well, each one a Solution of the whole Block as the
   * incumbent is, hence k is also how much memory they may take; 0 is taken
   * as 1, the incumbent being needed by the reoptimization and by the
-  * checkpoint file. */
+  * checkpoint file. Whatever the exploration, the pool is carried across
+  * compute() with the incumbent, its best solution taking the place of an
+  * incumbent lost or worse [see intReoptimize and carry_solutions()]. */
 
  void set_par( idx_type par , int value ) override {
   switch( par ) {
@@ -1348,7 +1355,8 @@ class BranchAndXSolver : public Solver {
   * A compute() that finds nothing changed since a solve that has ended
   * gives back the same answer, starting again from the incumbent; the pool
   * also survives the changes as the incumbent does, its best solution
-  * taking the place of an incumbent lost [see intReoptimize].
+  * taking the place of an incumbent lost, whatever the exploration [see
+  * intReoptimize and carry_solutions()].
   *
   * What each solution keeps, the incumbent included, is the Solution that
   * the Block (or its copy, in a parallel exploration) gives when no
@@ -1413,14 +1421,16 @@ class BranchAndXSolver : public Solver {
   * bounded again without being evaluated, how many of the latter fenced
   * there, and how many nodes, of the frontier or not, the lazy protocol
   * has fenced unevaluated when extracting them [see intBoundingProtocol].
-  * All zero when the last compute() has not re-seeded anything. With the
-  * tree, the incumbent of the previous compute() is kept when the changes
-  * since leave it feasible, with its value computed again if they have
-  * changed the Objective; incumbent says whether it has been. */
+  * All zero when the last compute() has not re-seeded anything. Whatever
+  * the exploration, the incumbent of the previous compute() is kept when
+  * the changes since leave it feasible, with its value computed again if
+  * they have changed the Objective, or a solution of the pool takes its
+  * place [see carry_solutions()]; incumbent says whether the exploration
+  * has started from one of them. */
 
  struct FrontierCounts {
   /// a solution of the previous one is the incumbent, the incumbent kept or
-  /// one of the pool [see intReoptimize]
+  /// one of the pool [see carry_solutions()]
   bool incumbent = false;
   long frontier = 0;      ///< nodes of the frontier looked at
   long evaluated = 0;     ///< of them, evaluated during the re-seeding
@@ -1986,8 +1996,8 @@ class BranchAndXSolver : public Solver {
  Solution * bestSolution; ///< the best solution found, valued bestBound
 
  /// whether bestBound is the value of bestSolution in the Objective of the
- /// Block, so that a change of the latter can value it again; read by the
- /// own serial exploration that keeps its tree [see intReoptimize]
+ /// Block, so that a change of the latter can value it again [see
+ /// carry_solutions()]
  bool f_incEvaluable = false;
 
  NodeStep f_node_step;    ///< the node given to eEveryNode
@@ -2530,7 +2540,18 @@ class BranchAndXSolver : public Solver {
   * A Modification that the tree does not survive [see keeps_tree()], a
   * change of the sense, of the parameters of the search or of the number
   * of workers, an error and an exception discard the tree, and the search
-  * starts from the root. */
+  * starts from the root.
+  *
+  * The incumbent that the search starts from is the one carried by
+  * compute() [see carry_solutions()], whose check and promotion are the
+  * same for every exploration: a search that keeps no tree starts from it
+  * as from a cutoff, and the tree kept is told it, the solution of the node
+  * of its incumbent becoming a copy of it, or that its incumbent is lost. A
+  * tree that has no incumbent to be given it (a new one, say) searches
+  * without it, the incumbent of the GlobalInformation being the cutoff,
+  * since what the inner Solver fence against the incumbent carried would be
+  * taken as infeasible by a search with none, and the solution of the
+  * search takes its place only if it is not worse. */
 
  int SchemeSolve( std::mutex & globalMutex , int K );
 
@@ -2539,6 +2560,28 @@ class BranchAndXSolver : public Solver {
  /// [see strBnXScheme]
 
  static void checkScheme( const std::string & name );
+
+/*--------------------------------------------------------------------------*/
+ /// carry the solutions of the last solve across the changes since
+ /** Called by compute() before a new exploration, with no incumbent yet
+  * but the cutoff [see start_incumbent()], \p old being the value of the
+  * incumbent of the last solve. The incumbent and the pool [see intMaxSol]
+  * are external to the tree, and they are carried in the same way whatever
+  * the exploration (serial, parallel depth-first, or by the schemes,
+  * keeping their tree or not), when \p carry says that it reoptimizes [see
+  * intReoptimize]: each solution stays if it survives the Modification
+  * since (v_changes), with its value computed again [see f_incEvaluable],
+  * the incumbent only if it is better than the cutoff, and the best
+  * solution of the pool takes the place of the incumbent if it is better,
+  * or of the cutoff if the incumbent is lost, the incumbent, if not lost,
+  * going to the pool. The incumbent so carried is bestSolution, with
+  * bestBound its value, which the incumbent of the GlobalInformation is
+  * set to, and FrontierCounts::incumbent says it. A change by eModAll, or
+  * no \p carry, empties the pool and carries nothing. All this is done
+  * before any worker exists, hence they all read the incumbent so carried
+  * when they start. */
+
+ void carry_solutions( double old , bool carry );
 
 /*--------------------------------------------------------------------------*/
  /// delete the tree retained for reoptimization (if any) and its frontier,

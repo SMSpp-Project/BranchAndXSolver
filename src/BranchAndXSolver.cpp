@@ -927,36 +927,22 @@ static BXSolutionPool * pool_of( const std::shared_ptr< void > & p )
 
 /// the best solution of the pool p takes the place of the incumbent sol of
 /// value v (NaN if it is lost) if it is strictly better than beat, in the
-/// sense of the Block (minimizing or not): sol and v become it and its
-/// value, and the incumbent, unless lost, goes to p, while one lost is
-/// deleted; the solution is taken out of p, or, with copy, it stays there
-/// and sol is a copy of it, as for the schemes, whose pool keeps a copy of
-/// each solution found, the incumbent included until the end [see
-/// BXWorker]; false if p has nothing better [see
-/// BranchAndXSolver::compute() and revalue()]
+/// sense of the Block (minimizing or not): it is taken out of p, sol and v
+/// become it and its value, and the incumbent, unless lost, goes to p;
+/// false if p has nothing better [see
+/// BranchAndXSolver::carry_solutions()]
 
 static bool promote( BXSolutionPool * p , double beat , bool minimizing ,
-                     double & v , std::unique_ptr< Solution > & sol ,
-                     bool copy = false )
+                     double & v , std::unique_ptr< Solution > & sol )
 {
  if( ( ! p ) || ( ! p->size() ) ||
      ( ! improves( p->entries().front().value , beat , minimizing ) ) )
   return( false );
- std::unique_ptr< Solution > s;
- double w;
- if( copy ) {
-  s.reset( p->entries().front().sol->clone() );
-  w = p->entries().front().value;
-  }
- else {
-  auto e = p->pop();
-  s = std::move( e.sol );
-  w = e.value;
-  }
+ auto e = p->pop();
  if( sol && ( ! std::isnan( v ) ) )
   p->insert( v , std::move( sol ) );
- sol = std::move( s );
- v = w;
+ sol = std::move( e.sol );
+ v = e.value;
  return( true );
  }
 
@@ -2455,8 +2441,6 @@ struct BXKept {
  BXSearch search;                                ///< its parameters
  /// the value of the incumbent, in the sense of the Block, NaN if none
  double value = std::numeric_limits< double >::quiet_NaN();
- /// whether objective_value() gives the value of the incumbent
- bool evaluable = false;
  long epoch = 0;                    ///< the solves after the first one
  long valid = 0;                    ///< the first epoch of the numbering
  std::uint32_t tracked = 0;         ///< ColVariable numbered [see BXBoxes]
@@ -2666,42 +2650,37 @@ double survives( const std::vector< sp_Mod > & told , Solution * sol ,
  }
 
 /*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -*/
-/// tells the tree kept that its incumbent stays when it survives the
-/// Modification told [see survives()], with its value computed again if
-/// they have changed the objective, and that it is lost otherwise; sign
-/// turns a value of the Block b into one of the search; a change of
-/// neither the region nor the objective tells nothing. The best solution
-/// of the pool, which has survived them too [see compute()], takes the
-/// place of the incumbent if it is better or if the incumbent is lost
-/// [see promote()], the solution of the node of the incumbent becoming a
-/// copy of it; the node is a copy too, and that of the tree is left as it
-/// is, but the region of the node may no longer contain its solution,
-/// which is why an incumbent lost is told to the tree rather than left to
-/// the rules of the events told
+/// tells the tree kept the incumbent that compute() carries across the
+/// Modification told [see BranchAndXSolver::carry_solutions()], sol of
+/// value v in the sense of the Block, NaN if there is none; sign turns it
+/// into a value of the search. An incumbent of the tree that the changes
+/// leave as it was is told nothing; otherwise the solution of its node
+/// becomes a copy of sol, with its value, or the tree is told that its
+/// incumbent is lost, since the region of the node (a copy, that of the
+/// tree being left as it is) may no longer contain its solution. False if
+/// the tree has no incumbent to be given sol, which it then ignores
 
-void revalue( BXKept & kept , const std::vector< sp_Mod > & told ,
-              Block * b , double sign , const BXRelax & rs ,
-              BXSolutionPool * pool )
+bool revalue( BXKept & kept , const std::vector< sp_Mod > & told ,
+              double sign , const Solution * sol , double v )
 {
  const auto & n = kept.inc.incumbent_node();
- if( ( ! n ) || ( ! ( *n )->solution ) || std::isnan( kept.value ) )
-  return;
+ const bool none = ( ! n ) || ( ! ( *n )->solution ) ||
+                   std::isnan( kept.value );
+ if( std::isnan( v ) ) {
+  if( ! none )
+   kept.inc.on( BXInc::IncumbentInvalidated{} );
+  return( true );
+  }
+ if( none )
+  return( false );
  bool shrinks , objective;
  what_changes( told , shrinks , objective );
- if( ! ( shrinks || objective ) )
-  return;
- double v = survives( told , ( *n )->solution.get() , kept.value ,
-                      kept.evaluable , b , rs );
- const bool lost = std::isnan( v );
- if( promote( pool , lost ? sign * Inf< double >() : v , sign > 0 , v ,
-              ( *n )->solution , true ) )
-  ( *n )->found = v;
- else
-  if( lost ) {
-   kept.inc.on( BXInc::IncumbentInvalidated{} );
-   return;
-   }
+ if( ( ! ( shrinks || objective ) ) && ( v == kept.value ) )
+  return( true );
+ ( *n )->solution.reset( sol->clone() );
+ ( *n )->found = v;
  kept.inc.on( BXInc::IncumbentRevalued{ sign * v } );
+ return( true );
  }
 
 /*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -*/
@@ -3103,6 +3082,10 @@ int BranchAndXSolver::compute( bool changedvars )
  // the branch-and-bound of the schemes, which keeps a tree of its own only
  // with intBnXIncremental [see SchemeSolve()]
  const bool astar = ( treeExplorer != OwnExplorer );
+ // the solutions, external to the tree, are carried across compute() by
+ // any exploration that reoptimizes, i.e., with intReoptimize > 0 or, for
+ // the schemes, intBnXIncremental [see carry_solutions()]
+ const bool carry = reoptimize || ( astar && bnxIncremental );
 
  // a solve of the explorations of this class stopped by a budget, with
  // nothing changed since, goes on from its frontier [see f_resumeOpen],
@@ -3154,67 +3137,14 @@ int BranchAndXSolver::compute( bool changedvars )
        parallelDFS || astar )
     discardRetainedTree( astar && ( changes != Modification::eModAll ) );
 
-   // the pool goes with any change by eModAll and without reoptimization;
-   // otherwise each of its solutions stays if it survives the changes, as
-   // the incumbent does, with its value computed again [see survives()]
-   if( auto pool = pool_of( f_pool ) ) {
-    if( ( changes == Modification::eModAll ) || ( ! reoptimize ) )
-     pool->clear();
-    else
-     if( pool->size() ) {
-      std::vector< double > saved;
-      read_point( f_Block , saved );
-      pool->revalue( [ & ]( BXSolutionPool::Entry & e ) {
-       return( survives( v_changes , e.sol.get() , e.value , e.evaluable ,
-                         f_Block , f_RelaxationSolvers ) );
-       } );
-      std::size_t i = 0;
-      write_point( f_Block , saved , i );
-      }
-    }
-
    const double old = bestBound;
    bestBound = no_incumbent();
    // no incumbent yet [see no_incumbent() and
    // GlobalInformation::str_Incumbent] but the cutoff, if any, which the
-   // nodes are pruned against as if it were one [see start_incumbent()]
+   // nodes are pruned against as if it were one [see start_incumbent()],
+   // or the solutions of the last solve, whatever the exploration
    f_incumbentCell->store( start_incumbent() );
-   // the own serial exploration that keeps its tree keeps the incumbent
-   // too, if it survives the changes [see survives()] and is better than
-   // the cutoff; that of the schemes is told to their tree [see revalue()]
-   if( ( ! astar ) && reoptimize && ( ! parallelDFS ) &&
-       ( changes != Modification::eModAll ) && bestSolution &&
-       ( old != no_incumbent() ) && ( old != start_incumbent() ) ) {
-    const double v = survives( v_changes , bestSolution , old ,
-                               f_incEvaluable , f_Block ,
-                               f_RelaxationSolvers );
-    if( ( ! std::isnan( v ) ) &&
-        improves( v , start_incumbent() , ! f_maximizing ) ) {
-     bestBound = v;
-     f_incumbentCell->store( v );
-     f_frontier_counts.incumbent = true;
-     }
-    }
-   // and the best solution of the pool, which has survived the changes
-   // too, takes the place of the incumbent if it is better, or of the
-   // cutoff if the incumbent is lost [see promote()]
-   if( ( ! astar ) && reoptimize && ( ! parallelDFS ) &&
-       ( changes != Modification::eModAll ) ) {
-    const bool kept = ( bestBound != no_incumbent() );
-    double v = kept ? bestBound : std::numeric_limits< double >::quiet_NaN();
-    std::unique_ptr< Solution > sol( kept ? bestSolution : nullptr );
-    if( promote( pool_of( f_pool ) , f_incumbentCell->load() ,
-                 ! f_maximizing , v , sol ) ) {
-     if( ! kept )
-      delete bestSolution;
-     bestSolution = sol.release();
-     bestBound = v;
-     f_incumbentCell->store( v );
-     f_frontier_counts.incumbent = true;
-     }
-    else
-     ( void ) sol.release();
-    }
+   carry_solutions( old , carry );
    }
   // one exploration, parameterized by the open set that the strategy asks
   // for [see treeSolve()]; the only separate one is the parallel depth-first,
@@ -3263,7 +3193,7 @@ int BranchAndXSolver::compute( bool changedvars )
    pool->finalize( has_var_solution() ? bestSolution : nullptr , bestBound ,
                    f_maximizing ? get_ub() : get_lb() , start_incumbent() ,
                    f_Block , id() );
-   if( reoptimize && pool->size() ) {
+   if( carry && pool->size() ) {
     std::vector< double > saved;
     read_point( f_Block , saved );
     for( auto & e : pool->entries() ) {
@@ -3296,10 +3226,9 @@ int BranchAndXSolver::compute( bool changedvars )
   }
 
  // whether the incumbent can be valued again by the Objective of the
- // Block, for the next compute() of the own serial exploration that keeps
- // its tree
+ // Block, for the next compute() [see carry_solutions()]
  f_incEvaluable = false;
- if( ( ! astar ) && reoptimize && ( ! parallelDFS ) && bestSolution &&
+ if( carry && bestSolution &&
      ( bestBound != no_incumbent() ) ) {
   bestSolution->write( f_Block );
   const double v = objective_value( f_RelaxationSolvers , f_Block ,
@@ -3317,6 +3246,58 @@ int BranchAndXSolver::compute( bool changedvars )
 
  }  // end( BranchAndXSolver::compute )
 
+
+/*--------------------------------------------------------------------------*/
+
+void BranchAndXSolver::carry_solutions( double old , bool carry )
+{
+ auto pool = pool_of( f_pool );
+ if( ( changes == Modification::eModAll ) || ( ! carry ) ) {
+  if( pool )
+   pool->clear();
+  return;
+  }
+ // each solution of the pool stays if it survives the changes, with its
+ // value computed again [see survives()]
+ if( pool && pool->size() ) {
+  std::vector< double > saved;
+  read_point( f_Block , saved );
+  pool->revalue( [ & ]( BXSolutionPool::Entry & e ) {
+   return( survives( v_changes , e.sol.get() , e.value , e.evaluable ,
+                     f_Block , f_RelaxationSolvers ) );
+   } );
+  std::size_t i = 0;
+  write_point( f_Block , saved , i );
+  }
+ // so does the incumbent, if better than the cutoff
+ if( bestSolution && ( old != no_incumbent() ) &&
+     ( old != start_incumbent() ) ) {
+  const double v = survives( v_changes , bestSolution , old ,
+                             f_incEvaluable , f_Block ,
+                             f_RelaxationSolvers );
+  if( ( ! std::isnan( v ) ) &&
+      improves( v , start_incumbent() , ! f_maximizing ) ) {
+   bestBound = v;
+   f_incumbentCell->store( v );
+   f_frontier_counts.incumbent = true;
+   }
+  }
+ // and the best solution of the pool takes the place of the incumbent if
+ // it is better, or of the cutoff if the incumbent is lost [see promote()]
+ const bool kept = ( bestBound != no_incumbent() );
+ double v = kept ? bestBound : std::numeric_limits< double >::quiet_NaN();
+ std::unique_ptr< Solution > sol( kept ? bestSolution : nullptr );
+ if( promote( pool , f_incumbentCell->load() , ! f_maximizing , v , sol ) ) {
+  if( ! kept )
+   delete bestSolution;
+  bestSolution = sol.release();
+  bestBound = v;
+  f_incumbentCell->store( v );
+  f_frontier_counts.incumbent = true;
+  }
+ else
+  ( void ) sol.release();
+ }
 
 /*--------------------------------------------------------------------------*/
 
@@ -5182,6 +5163,11 @@ int BranchAndXSolver::SchemeSolve( std::mutex & globalMutex , int K )
  const std::vector< sp_Mod > told = std::move( v_changes );
  v_changes.clear();
  c.keep = bnxIncremental && ( ! o.incumbent );
+ // the incumbent carried from the last solve [see carry_solutions()],
+ // better than the cutoff, is where a search that keeps no tree starts
+ // from; the tree kept is told it [see revalue()]
+ if( ( ! c.keep ) && ( bestBound != no_incumbent() ) )
+  o.incumbent = c.sign() * bestBound;
  f_keptRepair = KeptTreeRepair{};
  if( ! c.keep )
   f_schemeTree.reset();
@@ -5213,6 +5199,8 @@ int BranchAndXSolver::SchemeSolve( std::mutex & globalMutex , int K )
   // re-solve before the search, and that of inc.solve() out of the search
   double repairTime = 0;
   const bool resolve = kept && ( kept->search == p );
+  // the tree has the incumbent carried [see revalue()]
+  bool synced = false;
   if( resolve ) {
    // a re-solve, at the next epoch; when the Variable or the Constraint
    // change, the numbering of the ColVariable does, and no bounds read
@@ -5246,8 +5234,10 @@ int BranchAndXSolver::SchemeSolve( std::mutex & globalMutex , int K )
    for( std::uint32_t j = 0 ; j < b0.size() ; ++j )
     if( b.all || b.grown[ j ] )
      kept->grown[ j ] = kept->epoch;
-   revalue( *kept , told , f_Block , c.sign() , f_RelaxationSolvers ,
-            pool_of( f_pool ) );
+   synced = revalue( *kept , told , c.sign() , bestSolution ,
+                     bestBound == no_incumbent()
+                      ? std::numeric_limits< double >::quiet_NaN()
+                      : bestBound );
    repairTime = seconds_since( repairStart );
    }
   else {                            // from the root
@@ -5258,6 +5248,11 @@ int BranchAndXSolver::SchemeSolve( std::mutex & globalMutex , int K )
    kept->grown.assign( b0.size() , 0 );
    f_schemeTree = kept;
    }
+  // a tree that has not the incumbent carried searches without it, which
+  // stays aside [see below]: what the inner Solver fence against it with
+  // no incumbent in the search would be taken as infeasible [see BXWorker]
+  if( ! synced )
+   f_incumbentCell->store( start_incumbent() );
   c.epoch = kept->epoch;
   c.valid = kept->valid;
   // the tree is lost with an exception, and searched from the root after
@@ -5307,32 +5302,30 @@ int BranchAndXSolver::SchemeSolve( std::mutex & globalMutex , int K )
    kept->inc.policy().evaluated = std::max< std::uint64_t >( kept->root ,
                                                              1 );
    }
-  // the incumbent of the next re-solve, and whether its value can be
-  // computed again out of the Objective [see revalue()]
+  // the incumbent of the tree at the next re-solve [see revalue()]
   kept->value = sol.node ? c.sign() * sol.value
                          : std::numeric_limits< double >::quiet_NaN();
-  kept->evaluable = false;
-  if( sol.node && ( *sol.node )->solution ) {
-   ( *sol.node )->solution->write( f_Block );
-   const double v = objective_value( f_RelaxationSolvers , f_Block ,
-                                     f_Block );
-   kept->evaluable = std::abs( v - kept->value ) <=
-                     1e-9 * std::max( 1.0 , std::abs( kept->value ) );
-   }
   return( sol );
   };
  const auto s = search();
 
  // the solution is that of the incumbent node, also when an evaluation has
- // failed and the search has stopped there, with no bound [see compute()]
+ // failed and the search has stopped there, with no bound [see compute()],
+ // unless the incumbent carried, which a tree kept may not have had, is
+ // better
  if( s.node && ( *s.node )->solution ) {
   // the value of the search, which the incumbent kept by a re-solve may
   // have been given again [see revalue()]
-  bestBound = c.keep ? c.sign() * s.value : ( *s.node )->found;
-  f_incumbentCell->store( bestBound );
-  delete bestSolution;
-  bestSolution = ( *s.node )->solution.release();
+  const double v = c.keep ? c.sign() * s.value : ( *s.node )->found;
+  if( ( bestBound == no_incumbent() ) ||
+      ( ! improves( bestBound , v , minimizing ) ) ) {
+   bestBound = v;
+   delete bestSolution;
+   bestSolution = ( *s.node )->solution.release();
+   }
   }
+ if( bestBound != no_incumbent() )
+  f_incumbentCell->store( bestBound );
  if( ( c.error.load() != kOK ) || ( s.status == PB::BBStatus::aborted ) ) {
   f_schemeTree.reset();
   return( c.error.load() != kOK ? c.error.load() : int( kError ) );

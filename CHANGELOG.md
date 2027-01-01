@@ -26,9 +26,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - across two `compute()` with `intReoptimize` > 0, the best solution of
   the pool that survives the changes becomes the incumbent if it is
   better than the incumbent kept, which goes to the pool, or if the
-  incumbent is lost, in the serial exploration and in the tree kept by the
-  schemes (`intBnXIncremental`), where an incumbent lost is now also told
-  to the tree; the unit test checks it (`test_pool_promotion`)
+  incumbent is lost, whatever the exploration; an incumbent lost is now
+  also told to the tree kept by the schemes (`intBnXIncremental`); the
+  unit test checks it (`test_pool_promotion`)
 - what a solution of the pool keeps, as the incumbent, is the `Solution`
   that the `Block` gives with no `Configuration`, i.e., the one that
   `f_solution_Configuration` in its `BlockConfig` chooses; the unit test
@@ -214,6 +214,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `FrontierCounts::incumbent` says whether the own exploration has kept it,
   and `test_kept_incumbent` checks both after a restriction that leaves the
   optimum in the region (with no bound lost) and after an enlargement
+- the incumbent and the pool are carried across `compute()` in the same
+  way by every exploration (`carry_solutions()`), as they are external to
+  the tree: the parallel depth-first exploration and the schemes that keep
+  no tree, which started with no incumbent and promoted no solution of the
+  pool, now keep the incumbent that survives the changes, with its value
+  computed again, promote the best solution of the pool as the serial
+  exploration does, and start from the incumbent so carried, the schemes
+  as from a cutoff; the tree kept by the schemes is told the incumbent
+  that `compute()` carries, and one that has no incumbent to be given it
+  searches without it. Only the trees are kept as before. With
+  `intReoptimize` 0 nothing is carried, unless the schemes keep their tree
+  (`intBnXIncremental`), which now carries the pool too;
+  `FrontierCounts::incumbent` says for every exploration whether it has
+  started from a solution of the last `compute()`, and
+  `test_carried_solutions` checks it for the four of them
+  (`BXCfg-pool-reopt-dfs4.txt`, `BXCfg-pool-reopt-scheme4.txt`)
 
 - the restart of a re-solve of the tree kept by the scheme explorer
   compares the seeds with all the nodes evaluated by the last search from
